@@ -1,0 +1,56 @@
+# Builds both editions (SIMPLE, SCAN) and publishes the flasher pages with GitHub Pages:
+#   https://<owner>.github.io/<repo>/simple/   and   .../scan/
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+name: firmware and flasher pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.1.6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build SIMPLE and SCAN
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          mkdir -p web/firmware
+          for e in simple scan; do
+            idf.py -B build_$e -D SDKCONFIG=build_$e/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.$e" build
+            (cd build_$e && esptool.py --chip esp32s3 merge_bin -o ../web/firmware/xlx_radio_$e.bin @flash_args)
+          done
+          python3 tools/make_pages.py "$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          rm web/page.tmpl.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: web/firmware/*.bin
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: web
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

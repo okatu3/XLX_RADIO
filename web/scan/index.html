@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XLX RADIO SCAN 書き込み</title>
+<script type="module" src="../esp-web-tools/install-button.js"></script>
+<style>
+:root{--fg:#111;--bg:#f6f7f9;--card:#fff;--line:#cfd6e0;--accent:#b4500a;--ok:#1b7f3b;--bad:#b3261e;--muted:#555}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--fg:#eee;--bg:#15181c;--card:#1f2329;--line:#3a414b;--accent:#ff9f5a;--ok:#5cc77f;--bad:#ff8a80;--muted:#aab}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif;font-size:20px;line-height:1.7}
+main{max-width:860px;margin:0 auto;padding:16px}
+h1{font-size:34px;margin:12px 0 4px}
+.edname{background:var(--accent);color:#fff;border-radius:10px;padding:0 12px}
+.lead{color:var(--muted);margin:0 0 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:18px 0}
+h2{font-size:27px;margin:0 0 10px;display:flex;gap:12px;align-items:center}
+.num{display:inline-flex;width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;align-items:center;justify-content:center;font-size:24px;flex:none}
+ol,ul{padding-left:1.3em;margin:6px 0}
+.editions{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:12px}
+.ed{border:2px solid var(--line);border-radius:12px;padding:16px}
+.ed h3{margin:0 0 6px;font-size:25px}
+.ed p{margin:0 0 12px}
+button,.btn{font:inherit;font-size:22px;font-weight:700;padding:14px 22px;border-radius:12px;border:none;background:var(--accent);color:#fff;cursor:pointer;min-height:60px}
+button.sub{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+label{display:block;font-weight:700;margin:14px 0 4px}
+input,select{font:inherit;font-size:22px;width:100%;padding:10px 12px;border:2px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg)}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.hint{color:var(--muted);font-size:17px;margin:2px 0 0}
+.msg{font-size:22px;font-weight:700;margin:14px 0 0;min-height:1.7em}
+.msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
+details{margin-top:12px} summary{cursor:pointer;color:var(--muted)}
+pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:280px;overflow:auto;font-size:14px;white-space:pre-wrap}
+.warn{background:#fff4e0;color:#5a3b00;border-radius:10px;padding:12px 14px;margin:10px 0}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .warn{background:#3a2c10;color:#ffe1a8}}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+</style>
+</head>
+<body>
+<main>
+<h1>XLX RADIO <span class="edname">SCAN</span> 書き込み</h1>
+<p class="lead">いくつかのモジュールを順に回り、交信があったところで止まる版です。</p>
+<p class="lead">パソコンの Chrome か Edge で、このページを開いてください。アプリを入れる必要はありません。</p>
+
+<div id="nosupport" class="warn" hidden>このブラウザーでは書き込めません。パソコンの <b>Google Chrome</b> か <b>Microsoft Edge</b> で、このページを開いてください（スマホ・タブレット・Safari・Firefox ではできません）。</div>
+
+<section>
+<h2><span class="num">1</span>USB ケーブルでつなぐ</h2>
+<p>ラジオ（ESP32-S3）とパソコンを、USB-C のケーブルでつなぎます。充電専用のケーブルでは書き込めません。データ通信のできるケーブルを使ってください。</p>
+</section>
+
+<section>
+<h2><span class="num">2</span>ファームウェアを書き込む</h2>
+<div class="ed">
+  <p>下のボタンを押します。</p>
+  <esp-web-install-button manifest="manifest.json">
+    <button slot="activate">SCAN を書き込む</button>
+    <span slot="unsupported">このブラウザーでは書き込めません</span>
+    <span slot="not-allowed">https で開いてください</span>
+  </esp-web-install-button>
+</div>
+<p><b>ボタンを押したあとの手順</b>（画面は英語で出ます）</p>
+<ol>
+  <li>小さな窓が開くので、一覧から <b>USB JTAG/serial debug unit</b>（または「ESP32-S3」「COM○」）を選び、<b>「接続」</b>を押します。</li>
+  <li><b>INSTALL XLX RADIO SCAN</b> を押します。</li>
+  <li>初めて書き込むときは <b>Erase device</b> にチェックを入れて、<b>NEXT</b> を押します。</li>
+  <li><b>INSTALL</b> を押すと書き込みが始まります。1〜2 分ほどかかります。終わるまでケーブルを抜かないでください。</li>
+  <li><b>Installation complete!</b> と出たら、<b>NEXT</b> を押して窓を閉じます。</li>
+</ol>
+<details><summary>つながらないとき</summary>
+<ul>
+  <li>一覧に何も出ないときは、ケーブルを替えてみてください（充電専用のケーブルは使えません）。</li>
+  <li>それでも出ないときは、ラジオの <b>BOOT</b> ボタンを押したまま USB ケーブルを差し、ボタンを離してから、もう一度押してください。</li>
+  <li>ほかのソフト（TeraTerm など）でラジオを開いていると、書き込めません。閉じてください。</li>
+</ul>
+</details>
+</section>
+
+<section>
+<h2><span class="num">3</span>設定する</h2>
+<p>書き込みが終わったら、下を入れて<b>「設定を送る」</b>を押します。設定はラジオに保存されます。電源を切っても消えません。</p>
+<label for="ssid">Wi-Fi の名前（SSID）</label>
+<input id="ssid" autocomplete="off" placeholder="例：MyHome-WiFi">
+<label for="pass">Wi-Fi のパスワード</label>
+<input id="pass" type="password" autocomplete="off">
+<p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="showpass" style="width:auto;transform:scale(1.4);margin-right:8px">パスワードを表示する</label></p>
+<label for="call">あなたのコールサイン</label>
+<input id="call" autocomplete="off" placeholder="例：JA1ABC" style="text-transform:uppercase">
+<p class="hint">リフレクターにつなぐときの名乗りに使います。受信だけで、送信はしません。</p>
+<details>
+  <summary>接続先を変える（ふつうは変えなくてよい：XLX080 B）</summary>
+  <div class="row">
+    <div><label for="refl">リフレクター</label><input id="refl" value="XLX080" style="text-transform:uppercase"></div>
+    <div><label for="mod">モジュール</label><input id="mod" value="B" maxlength="1" style="text-transform:uppercase"></div>
+  </div>
+  <label for="host">アドレス（IP または DNS 名）</label>
+  <input id="host" value="121.81.85.6">
+  <label for="proto">方式</label>
+  <select id="proto"><option value="dextra">DExtra</option><option value="dcs">DCS</option></select>
+</details>
+<label for="scanmods">スキャンするモジュール</label>
+<input id="scanmods" value="ABCD" style="text-transform:uppercase" maxlength="12">
+<p class="hint">上のリフレクターのモジュールを並べて入れます（例：ABCD）。1 秒ごとに順に回り、交信があるとそこで止まります。</p>
+<p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="scanon" checked style="width:auto;transform:scale(1.4);margin-right:8px">すぐにスキャンを始める</label></p>
+<div class="btns">
+  <button id="send">設定を送る</button>
+  <button id="status" class="sub">いまの状態を見る</button>
+</div>
+<p id="msg" class="msg"></p>
+<details><summary>ラジオとのやりとり（くわしい表示）</summary><pre id="log"></pre></details>
+</section>
+
+<section>
+<h2><span class="num">4</span>聞く</h2>
+<p>設定を送るとラジオが再起動し、Wi-Fi につながって鳴り始めます。画面のあるラジオなら「LINKED」と出ます。そのあとは USB を外して、USB の電源（スマホの充電器など）につなぐだけで使えます。</p>
+</section>
+</main>
+
+<script>
+(() => {
+  const EDITION = "SCAN";
+  const $ = (id) => document.getElementById(id);
+  if (!("serial" in navigator)) { $("nosupport").hidden = false; $("send").disabled = true; $("status").disabled = true; }
+  $("showpass").addEventListener("change", (e) => { $("pass").type = e.target.checked ? "text" : "password"; });
+
+  const msg = (t, cls) => { const m = $("msg"); m.textContent = t; m.className = "msg" + (cls ? " " + cls : ""); };
+  const logEl = $("log");
+  const log = (t) => { logEl.textContent += t; logEl.scrollTop = logEl.scrollHeight; };
+
+  let port = null, reader = null, text = "";
+  const enc = new TextEncoder(), dec = new TextDecoder();
+
+  async function open() {
+    if (port) return;
+    const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    await p.open({ baudRate: 115200 });
+    port = p;
+    reader = port.readable.getReader();
+    (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const s = dec.decode(value, { stream: true });
+          text += s; log(s);
+        }
+      } catch (e) { /* port closed or unplugged */ }
+      try { reader.releaseLock(); } catch (e) {}
+      try { await port.close(); } catch (e) {}
+      port = null;
+    })();
+  }
+
+  async function write(line) {
+    const w = port.writable.getWriter();
+    await w.write(enc.encode(line + "\r"));
+    w.releaseLock();
+  }
+
+  /* Sends one console line and waits for the next prompt; returns the reply. */
+  async function cmd(line, ms = 4000) {
+    const start = text.length;
+    await write(line);
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      const r = text.slice(start);
+      if (/xlx> $/.test(r) || /rebooting/.test(r)) return r;
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+    return text.slice(start);
+  }
+
+  /* "double quotes" with \" and \\ escapes, as the radio's console reads them */
+  const q = (s) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+
+  async function connect() {
+    try {
+      await open();
+    } catch (e) {
+      msg("ラジオを選ばなかったか、つなげませんでした。ほかのソフトがラジオを使っていないか確かめてください。", "bad");
+      return false;
+    }
+    const r = await cmd("", 3000);
+    if (!/xlx> /.test(r)) {
+      msg("ラジオから返事がありません。書き込みが終わっているか、ケーブルを確かめてください。", "bad");
+      return false;
+    }
+    const s = await cmd("status");
+    const m = s.match(/Edition\s*:\s*(\w+)/);
+    if (m && m[1] !== EDITION) {
+      msg("このラジオには " + m[1] + " 版が入っています。このページは " + EDITION + " 版用です。手順 2 で書き込み直してください。", "bad");
+      return false;
+    }
+    return true;
+  }
+
+  $("send").addEventListener("click", async () => {
+    const ssid = $("ssid").value.trim(), pass = $("pass").value;
+    const call = $("call").value.trim().toUpperCase();
+    const refl = $("refl").value.trim().toUpperCase(), mod = $("mod").value.trim().toUpperCase();
+    const host = $("host").value.trim(), proto = $("proto").value;
+    if (!ssid) { msg("Wi-Fi の名前を入れてください。", "bad"); return; }
+    if (pass && pass.length < 8) { msg("Wi-Fi のパスワードは 8 文字以上です。", "bad"); return; }
+    if (!/^(?=.*\d)[A-Z0-9]{3,8}$/.test(call)) { msg("コールサインを入れてください（例：JA1ABC）。", "bad"); return; }
+    if (!/^[A-Z0-9]{3,8}$/.test(refl) || !/^[A-Z]$/.test(mod) || !/^[A-Za-z0-9.-]+$/.test(host)) {
+      msg("接続先の入れ方が正しくありません。", "bad"); return;
+    }
+    $("send").disabled = true;
+    msg("ラジオにつないでいます…（窓が開いたらラジオを選んで「接続」）");
+    try {
+      if (!(await connect())) return;
+      const steps = [
+        ["Wi-Fi", "wifi " + q(ssid) + (pass ? " " + q(pass) : "")],
+        ["コールサイン", "call " + call],
+        ["接続先", "refl " + refl + " " + mod + " " + host + " " + proto],
+      ];
+      if (EDITION === "SCAN") {
+        const mods = $("scanmods").value.trim().toUpperCase();
+        if (!/^[A-Z]{1,12}$/.test(mods)) { msg("スキャンするモジュールを A〜Z で入れてください（例：ABCD）。", "bad"); return; }
+        steps.push(["スキャン（消去）", "scan clear"]);
+        steps.push(["スキャン（登録）", "scan add " + refl + " " + mods + " " + host + " " + proto]);
+        steps.push(["スキャン（開始）", "scan " + ($("scanon").checked ? "on" : "off")]);
+      }
+      for (const [name, line] of steps) {
+        msg(name + " を送っています…");
+        const r = await cmd(line);
+        if (/ERR/.test(r)) { msg(name + " の設定がうまくいきませんでした：" + (r.match(/ERR:[^\r\n]*/) || [""])[0], "bad"); return; }
+      }
+      await cmd("reboot", 1500);
+      msg("設定できました。ラジオが再起動して、Wi-Fi につながります。30 秒ほど待ってから「いまの状態を見る」で確かめられます。", "ok");
+    } catch (e) {
+      msg("途中でつながりが切れました。もう一度「設定を送る」を押してください。", "bad");
+    } finally {
+      $("send").disabled = false;
+    }
+  });
+
+  $("status").addEventListener("click", async () => {
+    $("status").disabled = true;
+    try {
+      if (!(await connect())) return;
+      const r = await cmd("status");
+      if (/Link\s*:\s*LINKED/.test(r)) msg("リンクしています。交信があれば鳴ります。", "ok");
+      else if (/NO CALLSIGN/.test(r)) msg("コールサインがまだです。手順 3 で設定してください。", "bad");
+      else if (/NO WIFI|NOT connected|no SSID/.test(r)) msg("Wi-Fi につながっていません。Wi-Fi の名前とパスワードを確かめてください。", "bad");
+      else if (/REFUSED/.test(r)) msg("リフレクターに断られました。コールサインとモジュールを確かめてください。", "bad");
+      else msg("つなごうとしています。少し待ってから、もう一度押してください。");
+      logEl.parentElement.open = true;
+    } catch (e) {
+      msg("途中でつながりが切れました。もう一度押してください。", "bad");
+    } finally {
+      $("status").disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>

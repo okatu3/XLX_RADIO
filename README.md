@@ -60,6 +60,23 @@ ESP32-S3 SuperMini の端子（GPIO 1〜13）だけで足ります。GPIO 0・3�
 
 起動したときのシリアルの表示（`=== XLX radio SIMPLE ...` / `=== XLX radio SCAN ...`）で、どちらの版かわかります。
 
+## かんたん書き込み（ブラウザー）
+パソコンの Chrome か Edge でページを開き、USB でつないでボタンを押すだけで書き込めます。アプリは要りません。
+Wi-Fi・コールサイン・接続先の設定も、同じページから送れます（SCAN 版のページでは、スキャンするモジュールも）。
+
+| 版 | ページ |
+|---|---|
+| SIMPLE | `https://okatu3.github.io/XLX_RADIO/simple/` |
+| SCAN | `https://okatu3.github.io/XLX_RADIO/scan/` |
+
+* 2 つのページはおたがいにリンクしていません。買った版のアドレスだけをお知らせすれば、違う版を書き込むことはありません。
+  設定を送るときに、ラジオに入っている版がページと違えば、注意を出して止まります。
+* ページとファームウェアは GitHub Actions（`.github/workflows/web.yml`）が main への push のたびに作り、GitHub Pages に出します。
+  最初に 1 回だけ、Settings → Pages → Source を「GitHub Actions」にしてください。
+* ページのもとは `web/page.tmpl.html`、作るのは `tools/make_pages.py`。書き込みの部品は ESP Web Tools 10.1.0（`web/esp-web-tools/`、Apache-2.0）。
+* 手元で試すとき：両方の版をビルドして `web/firmware/xlx_radio_simple.bin`・`xlx_radio_scan.bin`（`esptool.py merge_bin`）を置き、
+  `python3 tools/make_pages.py` のあと `web/` を `python3 -m http.server` で開きます（localhost なら https でなくても書き込めます）。
+
 ## ビルドと書き込み
 ESP-IDF 5.1.6 で、このリポジトリのいちばん上のフォルダーから：
 ```

@@ -155,6 +155,7 @@ static void show(void)
     radio_cfg_t c;
     cfg_get(&c);
     char ip[16], mask[16], gw[16], dns[16];
+    outf("Edition   : %s\n", XR_EDITION);
     outf("Wi-Fi     : SSID \"%s\"  password %s\n", c.net.ssid, c.net.pass[0] ? "(set)" : "(none)");
     if (c.net.dhcp) {
         out("IP        : DHCP\n");
@@ -196,6 +197,7 @@ static void status(void)
     if (st.last_my[0]) {
         outf("Last heard: %s\n", st.last_my);
     }
+    outf("Edition   : %s\n", XR_EDITION);
     outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u\n", (unsigned)st.calls,
          (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size());
 }
