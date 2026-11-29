@@ -1,0 +1,16 @@
+{
+  "name": "XLX RADIO SCAN",
+  "version": "dev",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "../firmware/xlx_radio_scan.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}
