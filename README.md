@@ -1,10 +1,10 @@
 # XLX RADIO：リフレクターを聞き続ける ESP32-S3 ラジオ
 
-電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XLX080 B**）に**受信専用**でリンクし、
+電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XRF076 E**、`xrf076.xreflector-jp.org`）に**受信専用**でリンクし、
 届いた交信をスピーカーで鳴らし続けます。PC も AMBE チップもいりません。
 
 ```
- XLX080 (121.81.85.6) ──DExtra UDP 30001──→ ESP32-S3 ─ link   : refl.c（リンク、3 秒ごとのキープアライブ、30 秒途切れたら再リンク）
+ XRF076 (xrf076.xreflector-jp.org) ──DExtra UDP 30001──→ ESP32-S3 ─ link   : refl.c（リンク、3 秒ごとのキープアライブ、30 秒途切れたら再リンク）
                                                      ├ player : 揺れ吸収バッファー（300 ms）→ AMBE 復号（ambe_codec.c, mbelib-neo 2.6.8）→ I2S
                                                      ├ ui     : SSD1306（任意）、ロータリーエンコーダー（任意）
                                                      └ console: USB シリアルで設定（Wi-Fi・コールサイン・接続先・音量）
@@ -94,9 +94,9 @@ wifi "自宅のSSID" パスワード
 reboot
 call JG4VMJ
 ```
-これで XLX080 B にリンクして鳴り始めます。接続先を変えるときは：
+これで XRF076 E にリンクして鳴り始めます。接続先を変えるときは：
 ```
-refl XLX080 B 121.81.85.6 dextra     ← リフレクター名、モジュール、アドレス、方式（dextra か dcs）
+refl XRF076 E xrf076.xreflector-jp.org dextra   ← リフレクター名、モジュール、アドレス、方式（dextra か dcs）
 module C                              ← モジュールだけ変える
 proto dcs                             ← DCS（UDP 30051）に変える
 host xlx080.example.org               ← アドレスだけ変える（IP でも DNS 名でもよい）
@@ -112,7 +112,7 @@ host xlx080.example.org               ← アドレスだけ変える（IP で�
 登録したチャンネル（リフレクター＋モジュール）を **1 秒ごと**に順に回り、交信が来たらそのチャンネルで止まります。
 交信が終わってから 5 秒たっても次の交信がなければ、また回り始めます。
 ```
-scan add XLX080 ABCD                         ← XLX080 の A・B・C・D をまとめて登録（アドレスは refl の設定から）
+scan add XRF076 ABCDE                        ← XRF076 の A〜E をまとめて登録（アドレスは refl の設定から）
 scan add XLX123 C xlx123.example.org dcs     ← ほかのリフレクター（アドレスは IP でも DNS 名でもよい）
 scan on                                      ← 回り始める（scan off で refl のチャンネルに戻る）
 scan                                         ← 一覧といまのチャンネル（> 印）
@@ -129,7 +129,7 @@ scan hang 5                                  ← 交信のあと止まってい�
 
 ## 画面
 ```
-XLX080 B          ← 接続先（大きい字）
+XRF076 E          ← 接続先（大きい字）
 LINKED      DExtra
 JA1ABC            ← 受信中の局（大きい字）
 ID31  12s         ← サフィックスと経過秒

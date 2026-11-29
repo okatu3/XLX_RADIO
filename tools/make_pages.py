@@ -12,8 +12,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web")
 VERSION = sys.argv[1] if len(sys.argv) > 1 else "dev"
 
 SCAN_BLOCK = """<label for="scanmods">スキャンするモジュール</label>
-<input id="scanmods" value="ABCD" style="text-transform:uppercase" maxlength="12">
-<p class="hint">上のリフレクターのモジュールを並べて入れます（例：ABCD）。1 秒ごとに順に回り、交信があるとそこで止まります。</p>
+<input id="scanmods" value="ABCDE" style="text-transform:uppercase" maxlength="12">
+<p class="hint">上のリフレクターのモジュールを並べて入れます（例：ABCDE）。1 秒ごとに順に回り、交信があるとそこで止まります。</p>
 <p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="scanon" checked style="width:auto;transform:scale(1.4);margin-right:8px">すぐにスキャンを始める</label></p>
 """
 

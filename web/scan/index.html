@@ -90,19 +90,19 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
 <input id="call" autocomplete="off" placeholder="例：JA1ABC" style="text-transform:uppercase">
 <p class="hint">リフレクターにつなぐときの名乗りに使います。受信だけで、送信はしません。</p>
 <details>
-  <summary>接続先を変える（ふつうは変えなくてよい：XLX080 B）</summary>
+  <summary>接続先を変える（ふつうは変えなくてよい：XRF076 E）</summary>
   <div class="row">
-    <div><label for="refl">リフレクター</label><input id="refl" value="XLX080" style="text-transform:uppercase"></div>
-    <div><label for="mod">モジュール</label><input id="mod" value="B" maxlength="1" style="text-transform:uppercase"></div>
+    <div><label for="refl">リフレクター</label><input id="refl" value="XRF076" style="text-transform:uppercase"></div>
+    <div><label for="mod">モジュール</label><input id="mod" value="E" maxlength="1" style="text-transform:uppercase"></div>
   </div>
   <label for="host">アドレス（IP または DNS 名）</label>
-  <input id="host" value="121.81.85.6">
+  <input id="host" value="xrf076.xreflector-jp.org">
   <label for="proto">方式</label>
   <select id="proto"><option value="dextra">DExtra</option><option value="dcs">DCS</option></select>
 </details>
 <label for="scanmods">スキャンするモジュール</label>
-<input id="scanmods" value="ABCD" style="text-transform:uppercase" maxlength="12">
-<p class="hint">上のリフレクターのモジュールを並べて入れます（例：ABCD）。1 秒ごとに順に回り、交信があるとそこで止まります。</p>
+<input id="scanmods" value="ABCDE" style="text-transform:uppercase" maxlength="12">
+<p class="hint">上のリフレクターのモジュールを並べて入れます（例：ABCDE）。1 秒ごとに順に回り、交信があるとそこで止まります。</p>
 <p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="scanon" checked style="width:auto;transform:scale(1.4);margin-right:8px">すぐにスキャンを始める</label></p>
 <div class="btns">
   <button id="send">設定を送る</button>

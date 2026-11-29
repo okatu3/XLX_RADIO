@@ -15,13 +15,13 @@ menu "XLX radio"
     menu "Defaults (until changed with the console)"
         config XR_DEF_REFLECTOR
             string "Reflector name"
-            default "XLX080"
+            default "XRF076"
         config XR_DEF_MODULE
             string "Module letter"
-            default "B"
+            default "E"
         config XR_DEF_HOST
             string "Reflector host (IP or DNS name)"
-            default "121.81.85.6"
+            default "xrf076.xreflector-jp.org"
     endmenu
 
     menu "Pins"

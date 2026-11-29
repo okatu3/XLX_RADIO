@@ -214,7 +214,7 @@ static void help(void)
         "  call <CALLSIGN>               your callsign for the link (required)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
-        "                                  refl XLX080 B 121.81.85.6\n"
+        "                                  refl XRF076 E xrf076.xreflector-jp.org\n"
         "                                  refl XLX123 C xlx123.example.org dcs\n"
         "                                (HOST may be left out only when NAME stays the same)\n"
         "  host <HOST>                   change only the address (IP or DNS name)\n"
@@ -224,7 +224,7 @@ static void help(void)
 #if XR_HAVE_SCAN
         "  scan                          scan list and state\n"
         "  scan add <NAME> <MODULES> [HOST] [dextra|dcs]\n"
-        "                                add channels, e.g.  scan add XLX080 ABCD\n"
+        "                                add channels, e.g.  scan add XRF076 ABCDE\n"
         "                                (HOST may be left out for a reflector already set or listed)\n"
         "  scan del <n> | scan clear     remove channel n / all\n"
         "  scan on | scan off            start / stop scanning (off = back to the 'refl' channel)\n"
@@ -281,7 +281,7 @@ static void scan_cmd(int argc, char **argv, const radio_cfg_t *rc)
     if (!strcasecmp(sub, "on") || !strcasecmp(sub, "off")) {
         sc.on = !strcasecmp(sub, "on");
         if (sc.on && sc.n == 0) {
-            out("ERR: the scan list is empty:  scan add XLX080 ABCD\n");
+            out("ERR: the scan list is empty:  scan add XRF076 ABCDE\n");
             return;
         }
         scan_set(&sc, true) ? outf("scan %s\n", sc.on ? "ON" : "off") : out("ERR: save failed\n");
@@ -336,7 +336,7 @@ static void scan_cmd(int argc, char **argv, const radio_cfg_t *rc)
         upcase(name);
         upcase(mods);
         if (!radio_cfg_valid_reflector(name) || !mods[0]) {
-            out("ERR: e.g.  scan add XLX080 ABCD  or  scan add XLX123 C xlx123.example.org dcs\n");
+            out("ERR: e.g.  scan add XRF076 ABCDE  or  scan add XLX123 C xlx123.example.org dcs\n");
             return;
         }
         for (const char *m = mods; *m; ++m) {
@@ -488,7 +488,7 @@ static void execute(char *line)
         upcase(argv[1]);
         upcase(argv[2]);
         if (!radio_cfg_valid_reflector(argv[1]) || strlen(argv[2]) != 1 || !isalpha((unsigned char)argv[2][0])) {
-            out("ERR: e.g.  refl XLX080 B 121.81.85.6 dextra\n");
+            out("ERR: e.g.  refl XRF076 E xrf076.xreflector-jp.org dextra\n");
             return;
         }
         if (argc < 4 && strcmp(c.reflector, argv[1]) != 0) {
