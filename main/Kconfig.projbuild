@@ -1,0 +1,74 @@
+menu "XLX radio"
+
+    choice XR_EDITION
+        prompt "Edition"
+        default XR_EDITION_SIMPLE
+        help
+            SIMPLE: stays on one reflector module. SCAN: also visits a list of channels in turn and stops on the
+            one where a call is heard. The two are built from the same source (see README: build_simple / build_scan).
+        config XR_EDITION_SIMPLE
+            bool "SIMPLE (one channel)"
+        config XR_EDITION_SCAN
+            bool "SCAN (channel scan)"
+    endchoice
+
+    menu "Defaults (until changed with the console)"
+        config XR_DEF_REFLECTOR
+            string "Reflector name"
+            default "XLX080"
+        config XR_DEF_MODULE
+            string "Module letter"
+            default "B"
+        config XR_DEF_HOST
+            string "Reflector host (IP or DNS name)"
+            default "121.81.85.6"
+    endmenu
+
+    menu "Pins"
+        comment "Defaults fit the ESP32-S3 SuperMini header (GPIO 1-13) and DevKitC-1 alike"
+        config XR_I2S_BCLK
+            int "I2S BCLK (MAX98357A BCLK / PCM5102A BCK)"
+            default 5
+        config XR_I2S_WS
+            int "I2S WS (MAX98357A LRC / PCM5102A LCK)"
+            default 6
+        config XR_I2S_DOUT
+            int "I2S data out (MAX98357A DIN / PCM5102A DIN)"
+            default 7
+        config XR_AMP_SD
+            int "Amplifier shutdown pin (MAX98357A SD / PCM5102A XSMT), -1 = not used"
+            default 13
+            help
+                Driven high while a call is playing and low after a few idle seconds, so the amplifier does not
+                hiss between calls. Leave the pin unconnected if you do not want this.
+        config XR_I2C_SDA
+            int "OLED SDA"
+            default 8
+        config XR_I2C_SCL
+            int "OLED SCL"
+            default 9
+        config XR_ENC_A
+            int "Rotary encoder A (-1 = no encoder)"
+            default 10
+        config XR_ENC_B
+            int "Rotary encoder B"
+            default 11
+        config XR_ENC_SW
+            int "Rotary encoder push switch (-1 = none)"
+            default 12
+    endmenu
+
+    config XR_ENC_COUNTS_PER_DETENT
+        int "Encoder counts per detent (4 for the usual EC11 20/20, 2 for 30/15 types)"
+        default 4
+
+    config XR_SAMPLE_RATE
+        int "I2S sample rate (8000 or 16000; 16000 = interpolated, smoother)"
+        default 16000
+
+    config XR_JITTER_MS
+        int "Jitter buffer before a call starts playing (ms)"
+        default 300
+        range 60 1000
+
+endmenu

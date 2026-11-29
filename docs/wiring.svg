@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="740" viewBox="0 0 1060 740" font-family="'Noto Sans JP','Hiragino Sans','Yu Gothic','WenQuanYi Zen Hei',sans-serif">
+<rect width="1060" height="740" fill="#ffffff"/>
+<text x="30" y="42" font-size="24" font-weight="700" fill="#111">xlx_radio 配線図（ESP32-S3 SuperMini）</text>
+<text x="30" y="68" font-size="14" fill="#555">ピン番号は基板のシルク印刷（GPIO 番号）で確認してください。線の交差は「つながっていない」、● はつながっている点です。</text>
+<rect x="40" y="100" width="210" height="610" rx="10" fill="#e8f0fe" stroke="#333" stroke-width="2"/>
+<text x="145.0" y="124" text-anchor="middle" font-size="17" font-weight="700" fill="#111">ESP32-S3</text>
+<text x="145.0" y="143" text-anchor="middle" font-size="12" fill="#444">SuperMini（USB-C で給電・設定）</text>
+<text x="238" y="170" text-anchor="end" font-size="14" font-weight="600" fill="#111">5V</text>
+<circle cx="250" cy="165" r="5" fill="#333"/>
+<text x="238" y="197" text-anchor="end" font-size="14" font-weight="600" fill="#111">GND</text>
+<circle cx="250" cy="192" r="5" fill="#333"/>
+<text x="238" y="229" text-anchor="end" font-size="14" font-weight="600" fill="#111">3V3</text>
+<circle cx="250" cy="224" r="5" fill="#333"/>
+<text x="238" y="275" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 5</text>
+<circle cx="250" cy="270" r="5" fill="#333"/>
+<text x="238" y="307" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 6</text>
+<circle cx="250" cy="302" r="5" fill="#333"/>
+<text x="238" y="339" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 7</text>
+<circle cx="250" cy="334" r="5" fill="#333"/>
+<text x="238" y="371" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 13</text>
+<circle cx="250" cy="366" r="5" fill="#333"/>
+<text x="238" y="445" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 8</text>
+<circle cx="250" cy="440" r="5" fill="#333"/>
+<text x="238" y="477" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 9</text>
+<circle cx="250" cy="472" r="5" fill="#333"/>
+<text x="238" y="525" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 10</text>
+<circle cx="250" cy="520" r="5" fill="#333"/>
+<text x="238" y="557" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 11</text>
+<circle cx="250" cy="552" r="5" fill="#333"/>
+<text x="238" y="589" text-anchor="end" font-size="14" font-weight="600" fill="#111">GPIO 12</text>
+<circle cx="250" cy="584" r="5" fill="#333"/>
+<rect x="660" y="100" width="200" height="235" rx="10" fill="#fff4e5" stroke="#333" stroke-width="2"/>
+<text x="760.0" y="124" text-anchor="middle" font-size="17" font-weight="700" fill="#111">I2S アンプ</text>
+<text x="760.0" y="143" text-anchor="middle" font-size="12" fill="#444">MAX98357A など</text>
+<rect x="660" y="350" width="200" height="140" rx="10" fill="#e9f7ef" stroke="#333" stroke-width="2"/>
+<text x="760.0" y="374" text-anchor="middle" font-size="17" font-weight="700" fill="#111">OLED</text>
+<text x="760.0" y="393" text-anchor="middle" font-size="12" fill="#444">SSD1306 I2C（任意）</text>
+<rect x="660" y="525" width="200" height="190" rx="10" fill="#f3e8fd" stroke="#333" stroke-width="2"/>
+<text x="760.0" y="549" text-anchor="middle" font-size="17" font-weight="700" fill="#111">ロータリーエンコーダー</text>
+<text x="760.0" y="568" text-anchor="middle" font-size="12" fill="#444">EC11（任意）</text>
+<circle cx="660" cy="165" r="5" fill="#333"/>
+<text x="672" y="170" font-size="14" font-weight="600" fill="#111">VIN</text>
+<circle cx="660" cy="192" r="5" fill="#333"/>
+<text x="672" y="197" font-size="14" font-weight="600" fill="#111">GND</text>
+<circle cx="660" cy="220" r="5" fill="#333"/>
+<text x="672" y="225" font-size="14" font-weight="600" fill="#111">BCLK</text>
+<circle cx="660" cy="248" r="5" fill="#333"/>
+<text x="672" y="253" font-size="14" font-weight="600" fill="#111">LRC</text>
+<circle cx="660" cy="276" r="5" fill="#333"/>
+<text x="672" y="281" font-size="14" font-weight="600" fill="#111">DIN</text>
+<circle cx="660" cy="304" r="5" fill="#333"/>
+<text x="672" y="309" font-size="14" font-weight="600" fill="#111">SD</text>
+<text x="735" y="326" font-size="11" fill="#666">GAIN はつながない</text>
+<circle cx="660" cy="405" r="5" fill="#333"/>
+<text x="672" y="410" font-size="14" font-weight="600" fill="#111">VCC</text>
+<circle cx="660" cy="425" r="5" fill="#333"/>
+<text x="672" y="430" font-size="14" font-weight="600" fill="#111">GND</text>
+<circle cx="660" cy="450" r="5" fill="#333"/>
+<text x="672" y="455" font-size="14" font-weight="600" fill="#111">SCL</text>
+<circle cx="660" cy="472" r="5" fill="#333"/>
+<text x="672" y="477" font-size="14" font-weight="600" fill="#111">SDA</text>
+<circle cx="660" cy="590" r="5" fill="#333"/>
+<text x="672" y="595" font-size="14" font-weight="600" fill="#111">A</text>
+<circle cx="660" cy="615" r="5" fill="#333"/>
+<text x="672" y="620" font-size="14" font-weight="600" fill="#111">B</text>
+<circle cx="660" cy="640" r="5" fill="#333"/>
+<text x="672" y="645" font-size="14" font-weight="600" fill="#111">C</text>
+<circle cx="660" cy="665" r="5" fill="#333"/>
+<text x="672" y="670" font-size="14" font-weight="600" fill="#111">SW</text>
+<circle cx="660" cy="690" r="5" fill="#333"/>
+<text x="672" y="695" font-size="14" font-weight="600" fill="#111">SW</text>
+<circle cx="860" cy="190" r="5" fill="#333"/><circle cx="860" cy="230" r="5" fill="#333"/>
+<text x="848" y="195" text-anchor="end" font-size="13" font-weight="600">OUT+</text><text x="848" y="235" text-anchor="end" font-size="13" font-weight="600">OUT−</text>
+<path d="M860 190 H940 V195" fill="none" stroke="#555" stroke-width="3"/><path d="M860 230 H940 V225" fill="none" stroke="#555" stroke-width="3"/>
+<rect x="930" y="195" width="20" height="30" fill="#ddd" stroke="#333" stroke-width="2"/><path d="M950 195 L980 170 V250 L950 225 Z" fill="#ddd" stroke="#333" stroke-width="2"/>
+<text x="950" y="280" text-anchor="middle" font-size="13" fill="#111">スピーカー</text><text x="950" y="297" text-anchor="middle" font-size="12" fill="#555">4〜8 Ω 2〜3 W</text>
+<text x="950" y="314" text-anchor="middle" font-size="11" fill="#a00">どちらも GND につながない</text>
+<path d="M250 165 H410 V165 H660" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 270 H430 V220 H660" fill="none" stroke="#1e63c4" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 302 H450 V248 H660" fill="none" stroke="#2e7d32" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 334 H470 V276 H660" fill="none" stroke="#7b1fa2" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 366 H490 V304 H660" fill="none" stroke="#8d8d8d" stroke-width="3" stroke-dasharray="7 5" stroke-linejoin="round"/>
+<path d="M250 224 H390 V405 H660" fill="none" stroke="#ef6c00" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 472 H520 V450 H660" fill="none" stroke="#c49000" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 440 H540 V472 H660" fill="none" stroke="#00897b" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 520 H570 V590 H660" fill="none" stroke="#c2185b" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 552 H590 V615 H660" fill="none" stroke="#5d4037" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 584 H610 V665 H660" fill="none" stroke="#3949ab" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 192 H350" stroke="#111" stroke-width="3"/>
+<path d="M350 192 V690" stroke="#111" stroke-width="3"/>
+<path d="M350 192 H660" stroke="#111" stroke-width="3"/>
+<circle cx="350" cy="192" r="5" fill="#111"/>
+<path d="M350 425 H660" stroke="#111" stroke-width="3"/>
+<circle cx="350" cy="425" r="5" fill="#111"/>
+<path d="M350 640 H660" stroke="#111" stroke-width="3"/>
+<circle cx="350" cy="640" r="5" fill="#111"/>
+<path d="M350 690 H660" stroke="#111" stroke-width="3"/>
+<circle cx="350" cy="690" r="5" fill="#111"/>
+<circle cx="350" cy="192" r="5" fill="#111"/>
+<text x="342" y="712" text-anchor="middle" font-size="12" fill="#111">GND</text>
+</svg>

@@ -1,0 +1,16 @@
+# xlx_radio defaults (ESP32-S3). Build:  idf.py set-target esp32s3 && idf.py build
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_FREERTOS_HZ=1000
+# Console (log + setup commands) on the chip's own USB connector (USB Serial/JTAG): ESP32-S3 SuperMini and other
+# single-connector boards. DevKitC-style boards with a USB-UART bridge can use either connector this way too
+# (the "USB" one), or switch to UART0 in menuconfig.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Network processing on core 0; the player (decoder + I2S) runs on core 1.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# PSRAM is not needed (the decoder and a 1.2 s buffer fit in internal RAM), so the same build runs on
+# N8, N8R2, N8R8 and N16R8 boards alike.

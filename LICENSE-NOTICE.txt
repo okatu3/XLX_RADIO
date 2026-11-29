@@ -1,0 +1,12 @@
+XLX radio is GPL-2.0-or-later (LICENSE).
+
+It contains code from okatu3/esp32-ambeserver (GPL-2.0-or-later): main/ambe_codec.c, wifi_net.c, cfg_parse.c,
+dstar.c, refl.c and their headers, and components/mbelib_neo.
+
+mbelib-neo 2.6.8 (unmodified release source, components/mbelib_neo/vendor/mbelib-neo, its own LICENSE and LICENSES/):
+  https://github.com/arancormonk/mbelib-neo
+  License: GPL-2.0-or-later.  A firmware binary that links it is distributed under that license.
+  Upstream also carries a patent notice for the AMBE/IMBE algorithms; check it before distributing.
+
+The AMBE vocoder is covered by DVSI patents in some jurisdictions. This is provided for experimentation; check the
+legal situation where you live before using, selling or distributing it.

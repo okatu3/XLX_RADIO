@@ -1,0 +1,7 @@
+build/
+build_simple/
+build_scan/
+sdkconfig
+sdkconfig.old
+managed_components/
+.vscode/
