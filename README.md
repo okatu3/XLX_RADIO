@@ -1,6 +1,6 @@
 # XLX RADIO：リフレクターを聞き続ける ESP32-S3 ラジオ
 
-電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XRF076 E**、`xrf076.xreflector-jp.org`）に**受信専用**でリンクし、
+電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XRF076 B**、`xrf076.xreflector-jp.org`）に**受信専用**でリンクし、
 届いた交信をスピーカーで鳴らし続けます。PC も AMBE チップもいりません。
 
 ```
@@ -94,9 +94,9 @@ wifi "自宅のSSID" パスワード
 reboot
 call JG4VMJ
 ```
-これで XRF076 E にリンクして鳴り始めます。接続先を変えるときは：
+これで XRF076 B にリンクして鳴り始めます。接続先を変えるときは：
 ```
-refl XRF076 E xrf076.xreflector-jp.org dextra   ← リフレクター名、モジュール、アドレス、方式（dextra か dcs）
+refl XRF076 B xrf076.xreflector-jp.org dextra   ← リフレクター名、モジュール、アドレス、方式（dextra か dcs）
 module C                              ← モジュールだけ変える
 proto dcs                             ← DCS（UDP 30051）に変える
 host xlx080.example.org               ← アドレスだけ変える（IP でも DNS 名でもよい）
@@ -129,7 +129,7 @@ scan hang 5                                  ← 交信のあと止まってい�
 
 ## 画面
 ```
-XRF076 E          ← 接続先（大きい字）
+XRF076 B          ← 接続先（大きい字）
 LINKED      DExtra
 JA1ABC            ← 受信中の局（大きい字）
 ID31  12s         ← サフィックスと経過秒

@@ -18,7 +18,7 @@ menu "XLX radio"
             default "XRF076"
         config XR_DEF_MODULE
             string "Module letter"
-            default "E"
+            default "B"
         config XR_DEF_HOST
             string "Reflector host (IP or DNS name)"
             default "xrf076.xreflector-jp.org"

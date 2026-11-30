@@ -214,7 +214,7 @@ static void help(void)
         "  call <CALLSIGN>               your callsign for the link (required)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
-        "                                  refl XRF076 E xrf076.xreflector-jp.org\n"
+        "                                  refl XRF076 B xrf076.xreflector-jp.org\n"
         "                                  refl XLX123 C xlx123.example.org dcs\n"
         "                                (HOST may be left out only when NAME stays the same)\n"
         "  host <HOST>                   change only the address (IP or DNS name)\n"
@@ -488,7 +488,7 @@ static void execute(char *line)
         upcase(argv[1]);
         upcase(argv[2]);
         if (!radio_cfg_valid_reflector(argv[1]) || strlen(argv[2]) != 1 || !isalpha((unsigned char)argv[2][0])) {
-            out("ERR: e.g.  refl XRF076 E xrf076.xreflector-jp.org dextra\n");
+            out("ERR: e.g.  refl XRF076 B xrf076.xreflector-jp.org dextra\n");
             return;
         }
         if (argc < 4 && strcmp(c.reflector, argv[1]) != 0) {
