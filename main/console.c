@@ -166,7 +166,11 @@ static void show(void)
         cfg_ipv4_str(c.net.dns, dns);
         outf("IP        : static %s  mask %s  gw %s  dns %s\n", ip, mask, gw, dns);
     }
-    outf("Callsign  : %s  (our module %c)\n", c.callsign[0] ? c.callsign : "(not set: call <CALLSIGN>)", c.mymod);
+    if (radio_cfg_is_nocall(c.callsign)) {
+        outf("Callsign  : %s  (no callsign, receive only; links as \"%s %c\")\n", NOCALL, NOCALL, NOCALL_MODULE);
+    } else {
+        outf("Callsign  : %s  (our module %c)\n", c.callsign[0] ? c.callsign : "(not set: call <CALLSIGN>)", c.mymod);
+    }
     outf("Reflector : %s %c  host %s  %s port %u\n", c.reflector, c.module, c.host,
          c.proto == REFL_DCS ? "DCS" : "DExtra", (unsigned)radio_cfg_port(&c));
     outf("Volume    : %d / %d%s\n", c.volume, VOLUME_MAX, status_muted() ? "  (muted)" : "");
@@ -186,6 +190,7 @@ static void status(void)
         outf("Link      : %s  %s %c  (address not resolved yet)\n", link_state_name(st.link), st.cur_reflector,
              st.cur_module);
     }
+    outf("Callsign  : %s\n", c.callsign[0] ? c.callsign : "(not set)");
     if (st.scanning) {
         outf("Scan      : ON, channel %d%s\n", st.scan_idx + 1, st.scan_hold ? "  (holding: call heard)" : "");
     } else {
@@ -211,7 +216,8 @@ static void help(void)
         "  ip dhcp                       get the address by DHCP (default); reboot to apply\n"
         "  ip <addr> <mask> <gw> [dns]   static address; reboot to apply\n"
         "  wifiscan                      list Wi-Fi networks\n"
-        "  call <CALLSIGN>               your callsign for the link (required)\n"
+        "  call <CALLSIGN>               your callsign for the link\n"
+        "  call NOCALL                   no callsign: listen only (default)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
         "                                  refl XRF076 B xrf076.xreflector-jp.org\n"
@@ -479,7 +485,7 @@ static void execute(char *line)
     } else if (!strcmp(cmd, "call") && argc == 2) {
         upcase(argv[1]);
         if (!radio_cfg_valid_callsign(argv[1])) {
-            out("ERR: callsign 3..8 letters and digits, e.g.  call JA1ABC\n");
+            out("ERR: callsign 3..8 letters and digits, e.g.  call JA1ABC  (or  call NOCALL  to listen without one)\n");
             return;
         }
         snprintf(c.callsign, sizeof(c.callsign), "%s", argv[1]);
@@ -596,7 +602,7 @@ static void console_task(void *arg)
         out("Wi-Fi is not set:  wifi <SSID> <password>  then  reboot\n");
     }
     if (!c.callsign[0]) {
-        out("Callsign is not set:  call <CALLSIGN>\n");
+        out("Callsign is not set:  call <CALLSIGN>  (or  call NOCALL)\n");
     }
     for (;;) {
         if (readline("xlx> ", line, sizeof(line)) > 0) {

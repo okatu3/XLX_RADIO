@@ -40,7 +40,10 @@ bool radio_cfg_save(const radio_cfg_t *c);
 bool radio_cfg_erase(void);
 
 /* Validation helpers for the console. */
-bool radio_cfg_valid_callsign(const char *s);    /* 3..8 chars, letters and digits, at least one digit */
+#define NOCALL "NOCALL"   /* no callsign: listen only (links as "NOCALL R") */
+#define NOCALL_MODULE 'R'
+bool radio_cfg_valid_callsign(const char *s);    /* 3..8 chars, letters and digits, at least one digit; or NOCALL */
+bool radio_cfg_is_nocall(const char *s);
 bool radio_cfg_valid_reflector(const char *s);   /* XLXnnn, XRFnnn, DCSnnn, REFnnn or any 3..8 letters/digits */
 uint16_t radio_cfg_port(const radio_cfg_t *c);   /* the UDP port actually used */
 

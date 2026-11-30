@@ -27,6 +27,7 @@ void radio_cfg_defaults(radio_cfg_t *c)
     cfg_set_defaults(&c->net);
     strcpy(c->net.hostname, "xlx-radio");
     c->mymod = 'D';
+    strcpy(c->callsign, NOCALL);   /* works out of the box; `call JA1ABC` to use your own */
     snprintf(c->reflector, sizeof(c->reflector), "%s", CONFIG_XR_DEF_REFLECTOR);
     c->module = (char)toupper((unsigned char)CONFIG_XR_DEF_MODULE[0]);
     snprintf(c->host, sizeof(c->host), "%s", CONFIG_XR_DEF_HOST);
@@ -35,8 +36,16 @@ void radio_cfg_defaults(radio_cfg_t *c)
     c->volume = VOLUME_UNITY;
 }
 
+bool radio_cfg_is_nocall(const char *s)
+{
+    return !strcmp(s, NOCALL);
+}
+
 bool radio_cfg_valid_callsign(const char *s)
 {
+    if (radio_cfg_is_nocall(s)) {
+        return true;
+    }
     size_t n = strlen(s);
     bool digit = false;
     if (n < 3 || n > 8) {
@@ -95,7 +104,7 @@ void radio_cfg_to_refl(const radio_cfg_t *c, refl_cfg_t *r)
     memset(r, 0, sizeof(*r));
     r->proto = (refl_proto_t)c->proto;
     snprintf(r->mycall, sizeof(r->mycall), "%s", c->callsign);
-    r->mymod = c->mymod;
+    r->mymod = radio_cfg_is_nocall(c->callsign) ? NOCALL_MODULE : c->mymod;
     snprintf(r->reflector, sizeof(r->reflector), "%s", c->reflector);
     r->module = c->module;
 }

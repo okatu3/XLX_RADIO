@@ -89,6 +89,8 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
 <label for="call">あなたのコールサイン</label>
 <input id="call" autocomplete="off" placeholder="例：JA1ABC" style="text-transform:uppercase">
 <p class="hint">リフレクターにつなぐときの名乗りに使います。受信だけで、送信はしません。</p>
+<p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="nocall" style="width:auto;transform:scale(1.4);margin-right:8px">コールサインを持っていない（聞くだけ）</label><br>
+チェックすると「NOCALL」という名前でつなぎます。お子さんなど、無線の免許がない人も聞けます。</p>
 <details>
   <summary>接続先を変える（ふつうは変えなくてよい：XRF076 B）</summary>
   <div class="row">
@@ -196,14 +198,16 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
     return true;
   }
 
+  $("nocall").addEventListener("change", () => { $("call").disabled = $("nocall").checked; });
+
   $("send").addEventListener("click", async () => {
     const ssid = $("ssid").value.trim(), pass = $("pass").value;
-    const call = $("call").value.trim().toUpperCase();
+    const call = $("nocall").checked ? "NOCALL" : $("call").value.trim().toUpperCase();
     const refl = $("refl").value.trim().toUpperCase(), mod = $("mod").value.trim().toUpperCase();
     const host = $("host").value.trim(), proto = $("proto").value;
     if (!ssid) { msg("Wi-Fi の名前を入れてください。", "bad"); return; }
     if (pass && pass.length < 8) { msg("Wi-Fi のパスワードは 8 文字以上です。", "bad"); return; }
-    if (!/^(?=.*\d)[A-Z0-9]{3,8}$/.test(call)) { msg("コールサインを入れてください（例：JA1ABC）。", "bad"); return; }
+    if (call !== "NOCALL" && !/^(?=.*\d)[A-Z0-9]{3,8}$/.test(call)) { msg("コールサインを入れてください（例：JA1ABC）。持っていないときは「コールサインを持っていない」にチェックを入れます。", "bad"); return; }
     if (!/^[A-Z0-9]{3,8}$/.test(refl) || !/^[A-Z]$/.test(mod) || !/^[A-Za-z0-9.-]+$/.test(host)) {
       msg("接続先の入れ方が正しくありません。", "bad"); return;
     }
@@ -245,7 +249,7 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
       if (/Link\s*:\s*LINKED/.test(r)) msg("リンクしています。交信があれば鳴ります。", "ok");
       else if (/NO CALLSIGN/.test(r)) msg("コールサインがまだです。手順 3 で設定してください。", "bad");
       else if (/NO WIFI|NOT connected|no SSID/.test(r)) msg("Wi-Fi につながっていません。Wi-Fi の名前とパスワードを確かめてください。", "bad");
-      else if (/REFUSED/.test(r)) msg("リフレクターに断られました。コールサインとモジュールを確かめてください。", "bad");
+      else if (/REFUSED/.test(r)) msg(/NOCALL/.test(r) ? "このリフレクターは、コールサインなし（NOCALL）では聞けないようです。ほかのリフレクターを選んでください。" : "リフレクターに断られました。コールサインとモジュールを確かめてください。", "bad");
       else msg("つなごうとしています。少し待ってから、もう一度押してください。");
       logEl.parentElement.open = true;
     } catch (e) {

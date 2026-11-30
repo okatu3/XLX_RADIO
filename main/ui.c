@@ -162,7 +162,7 @@ static void draw_main(void)
         snprintf(b, sizeof(b), "VOL %2d", cfg.volume);
     }
     oled_text(0, 7, b);
-    snprintf(b, sizeof(b), "%s", cfg.callsign[0] ? cfg.callsign : "");
+    snprintf(b, sizeof(b), "%s", radio_cfg_is_nocall(cfg.callsign) ? "RX ONLY" : cfg.callsign);
     oled_text(21 - (int)strlen(b), 7, b);
     oled_flush();
 }
