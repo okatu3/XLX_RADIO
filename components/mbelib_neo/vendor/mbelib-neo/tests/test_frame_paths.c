@@ -11,10 +11,15 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "mbe_quality_frames.h"
 #include "mbelib-neo/mbelib.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static void
 assert_float_pcm_sane(const float* pcm) {
@@ -36,6 +41,18 @@ float_array_equal_exact(const float* a, const float* b, size_t count) {
         }
     }
     return 1;
+}
+
+/* A call's status: the call is made by the caller, outside assert(). */
+static void
+assert_status(int got, int want) {
+    assert(got == want);
+}
+
+/* A call's status, at least 0: the call is made by the caller, outside assert(). */
+static void
+assert_status_ok(int got) {
+    assert(got >= 0);
 }
 
 static void
@@ -64,7 +81,7 @@ init_params(mbe_parms* cur, mbe_parms* prev, mbe_parms* enh) {
 
 static void
 soft_from_bits(const char* hard, mbe_soft_bit* soft, size_t count) {
-    assert(mbe_softBitsFromHard(hard, soft, count, 255u) == 0);
+    assert_status(mbe_softBitsFromHard(hard, soft, count, 255u), 0);
 }
 
 static void
@@ -300,6 +317,52 @@ test_imbe7100_frame_paths(void) {
 
 enum fixture_mode { IMBE7200, IMBE7100, AMBE2450, AMBE2400 };
 
+/* NaN, read from the bit pattern: a float compared with itself is folded
+ * away where the compiler assumes finite math. */
+static int
+is_nan_bits(float x) {
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    return (bits & UINT32_C(0x7FFFFFFF)) > UINT32_C(0x7F800000);
+}
+
+/* The rule of the D-STAR, AMBE 3600x2450 and P25 short entry points,
+ * rendered independently: 7x, NaN 0, rounded to nearest with halves away
+ * from zero (roundf), saturated at int16's range (-32768, +32767). */
+static short
+round_pcm_sample(float sample) {
+    /* Stored to a volatile float: excess precision (x87) must not keep a
+     * product the float product is not. */
+    volatile float scaled = sample * 7.0f;
+    float value = scaled;
+    if (is_nan_bits(value)) {
+        value = 0.0f;
+    }
+    value = roundf(value);
+    if (value > 32767.0f) {
+        value = 32767.0f;
+    } else if (value < -32768.0f) {
+        value = -32768.0f;
+    }
+    return (short)value;
+}
+
+/* The 16-bit samples a codec's short entry points return for its float output:
+ * the D-STAR, AMBE 3600x2450 and P25 (IMBE 7200x4400) paths round to nearest,
+ * the ProVoice (IMBE 7100x4400) paths truncate as mbe_floattoshort() does.
+ * Returns how many samples differ from truncation. */
+static int
+short_from_float(enum fixture_mode mode, const float* pcm, short* out) {
+    short truncated[160];
+    int differ = 0;
+    mbe_floattoshort(pcm, truncated);
+    for (int i = 0; i < 160; ++i) {
+        out[i] = (mode == IMBE7100) ? truncated[i] : round_pcm_sample(pcm[i]);
+        differ += out[i] != truncated[i];
+    }
+    return differ;
+}
+
 static const struct {
     const char* name;
     size_t data_count;
@@ -385,30 +448,33 @@ test_fixture_validation(void) {
     char saved[184];
     memset(frame, 0x5a, sizeof(frame));
     memcpy(saved, frame, sizeof(saved));
-    assert(mbe_quality_frame_from_data(NULL, data, 88, frame, sizeof(frame)) == MBE_STATUS_INVALID_ARGUMENT);
+    assert_status(mbe_quality_frame_from_data(NULL, data, 88, frame, sizeof(frame)), MBE_STATUS_INVALID_ARGUMENT);
     assert(memcmp(frame, saved, sizeof(frame)) == 0);
-    assert(mbe_quality_frame_from_data("IMBE7200", data, 88, frame, sizeof(frame)) == MBE_STATUS_INVALID_ARGUMENT);
+    assert_status(mbe_quality_frame_from_data("IMBE7200", data, 88, frame, sizeof(frame)), MBE_STATUS_INVALID_ARGUMENT);
     assert(memcmp(frame, saved, sizeof(frame)) == 0);
-    assert(mbe_quality_frame_from_data("", data, 88, frame, sizeof(frame)) == MBE_STATUS_INVALID_ARGUMENT);
+    assert_status(mbe_quality_frame_from_data("", data, 88, frame, sizeof(frame)), MBE_STATUS_INVALID_ARGUMENT);
     assert(memcmp(frame, saved, sizeof(frame)) == 0);
     for (int mode = IMBE7200; mode <= AMBE2400; ++mode) {
         const char* codec = fixture_modes[mode].name;
         size_t count = fixture_modes[mode].data_count;
         size_t capacity = fixture_modes[mode].frame_count;
-        assert(mbe_quality_frame_from_data(codec, NULL, count, frame, capacity) == MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, NULL, count, frame, capacity), MBE_STATUS_INVALID_ARGUMENT);
         assert(memcmp(frame, saved, sizeof(frame)) == 0);
-        assert(mbe_quality_frame_from_data(codec, data, count, NULL, capacity) == MBE_STATUS_INVALID_ARGUMENT);
-        assert(mbe_quality_frame_from_data(codec, data, 0, frame, capacity) == MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, data, count, NULL, capacity), MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, data, 0, frame, capacity), MBE_STATUS_INVALID_ARGUMENT);
         assert(memcmp(frame, saved, sizeof(frame)) == 0);
-        assert(mbe_quality_frame_from_data(codec, data, count - 1, frame, capacity) == MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, data, count - 1, frame, capacity),
+                      MBE_STATUS_INVALID_ARGUMENT);
         assert(memcmp(frame, saved, sizeof(frame)) == 0);
-        assert(mbe_quality_frame_from_data(codec, data, count + 1, frame, capacity) == MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, data, count + 1, frame, capacity),
+                      MBE_STATUS_INVALID_ARGUMENT);
         assert(memcmp(frame, saved, sizeof(frame)) == 0);
-        assert(mbe_quality_frame_from_data(codec, data, count, frame, capacity - 1) == MBE_STATUS_INVALID_ARGUMENT);
+        assert_status(mbe_quality_frame_from_data(codec, data, count, frame, capacity - 1),
+                      MBE_STATUS_INVALID_ARGUMENT);
         assert(memcmp(frame, saved, sizeof(frame)) == 0);
         for (size_t i = 0; i < count; ++i) {
             data[i] = (i & 1u) ? (char)-1 : 2;
-            assert(mbe_quality_frame_from_data(codec, data, count, frame, capacity) == MBE_STATUS_INVALID_BITS);
+            assert_status(mbe_quality_frame_from_data(codec, data, count, frame, capacity), MBE_STATUS_INVALID_BITS);
             assert(memcmp(frame, saved, sizeof(frame)) == 0);
             data[i] = 0;
         }
@@ -512,13 +578,14 @@ assert_override_flags(enum fixture_mode mode, int n, const mbe_process_result* r
         mbe_process_result expected_result[8], result;                                                                 \
         mbe_soft_bit soft[184];                                                                                        \
         mbe_parms cur, prev, enh;                                                                                      \
+        int rounded = 0;                                                                                               \
         for (int n = 0; n < 8; ++n) {                                                                                  \
             tagged_data(parameters[n], fixture_modes[MODE].data_count, (unsigned)n);                                   \
             memset(parameters[n], 0, 6); /* Keep the fundamental in the ordinary speech range. */                      \
             override_parameters(MODE, n, parameters[n]);                                                               \
-            assert(mbe_quality_frame_from_data(fixture_modes[MODE].name, parameters[n],                                \
-                                               fixture_modes[MODE].data_count, frames[n], sizeof(frames[n]))           \
-                   == (int)fixture_modes[MODE].frame_count);                                                           \
+            assert_status(mbe_quality_frame_from_data(fixture_modes[MODE].name, parameters[n],                         \
+                                                      fixture_modes[MODE].data_count, frames[n], sizeof(frames[n])),   \
+                          (int)fixture_modes[MODE].frame_count);                                                       \
             if (n == 4) {                                                                                              \
                 frames[n][(MODE) == IMBE7100 ? 12 : 11] ^= 1;                                                          \
             } else if (n == 5) {                                                                                       \
@@ -561,7 +628,7 @@ assert_override_flags(enum fixture_mode mode, int n, const mbe_process_result* r
                 assert(memcmp(decoded, parameters[n], fixture_modes[MODE].data_count) == 0);                           \
                 if ((path & 1) == 0) {                                                                                 \
                     assert_float_pcm_sane(pcm);                                                                        \
-                    mbe_floattoshort(pcm, pcm_s);                                                                      \
+                    rounded += short_from_float(MODE, pcm, pcm_s);                                                     \
                 }                                                                                                      \
                 if (path == 0) {                                                                                       \
                     memcpy(expected_f[n], pcm, sizeof(pcm));                                                           \
@@ -576,6 +643,8 @@ assert_override_flags(enum fixture_mode mode, int n, const mbe_process_result* r
                 }                                                                                                      \
             }                                                                                                          \
         }                                                                                                              \
+        /* The fixture tells rounding from truncation on the rounding paths. */                                        \
+        assert(((MODE) == IMBE7100) ? rounded == 0 : rounded > 0);                                                     \
     }
 
 DEFINE_FRAME_EQUIVALENCE(test_imbe7200_equivalence, IMBE7200, 23, mbe_processImbe7200x4400, mbe_processImbe4400)
@@ -583,6 +652,34 @@ DEFINE_FRAME_EQUIVALENCE(test_imbe7100_equivalence, IMBE7100, 24, mbe_processImb
 DEFINE_FRAME_EQUIVALENCE(test_ambe2450_equivalence, AMBE2450, 24, mbe_processAmbe3600x2450, mbe_processAmbe2450)
 DEFINE_FRAME_EQUIVALENCE(test_ambe2400_equivalence, AMBE2400, 24, mbe_processAmbe3600x2400, mbe_processAmbe2400)
 #undef DEFINE_FRAME_EQUIVALENCE
+
+/* TIA-102.BABA eq 46's fundamental for P25 pitch code b0, as the decoder
+ * computes it, in float; and the pitch the P25 decoder stores for it, eq 46's
+ * f0 floored to a grid of 2^-19 cycle per sample, as w0, in double and
+ * rounded to float once (imbe7200x4400.c, imbe_grid_fundamental()). */
+static float
+imbe_nominal_w0(int b0) {
+    return (float)(4 * M_PI) / (float)((float)b0 + 39.5);
+}
+
+static float
+imbe_p25_w0(int b0) {
+    const double steps = floor(2097152.0 / (double)((2 * b0) + 79));
+    return (float)(2.0 * M_PI * steps / 524288.0);
+}
+
+/* The grid's largest relative deficit from eq 46 over b0 0..207 is 2.26e-4
+ * (b0 201): no P25 pitch is further than that below the nominal one, and none
+ * above it. */
+#define IMBE_GRID_DEFICIT_MAX 2.26e-4
+
+/* Whether a lies within an ulp of float of b (not bit for bit: a fast-math
+ * build may evaluate the library's expressions otherwise than this test). */
+static int
+within_an_ulp(float a, float b) {
+    const double ulp = (double)nextafterf(fabsf(b), INFINITY) - (double)fabsf(b);
+    return fabs((double)a - (double)b) <= ulp;
+}
 
 static void
 test_imbe_fundamental_roundtrip(void) {
@@ -596,7 +693,10 @@ test_imbe_fundamental_roundtrip(void) {
     init_params(&warm_cur, &warm_prev, &warm_enh);
     for (int n = 0; n < 3; ++n) {
         mbe_initProcessResult(&result7200);
-        assert(mbe_processImbe4400Dataf(warm_pcm, &result7200, warm_data, &warm_cur, &warm_prev, &warm_enh) == 0);
+        const int warm_ret =
+            mbe_processImbe4400Dataf(warm_pcm, &result7200, warm_data, &warm_cur, &warm_prev, &warm_enh);
+        assert(warm_ret == 0);
+        (void)warm_ret;
     }
     /* Exhaustive b0 covers every K transition, including out-of-speech indices.
      * Seven bit planes uniquely tag all payload positions and vary the status
@@ -610,25 +710,46 @@ test_imbe_fundamental_roundtrip(void) {
                 data[b0_indices[i]] = (char)((b0 >> (7u - i)) & 1u);
             }
             data[87] = (char)(tag & 1u);
-            assert(mbe_quality_frame_from_data("imbe7200", data, sizeof(data), frame7200, sizeof(frame7200)) == 184);
-            assert(mbe_quality_frame_from_data("imbe7100", data, sizeof(data), frame7100, sizeof(frame7100)) == 168);
+            const int bits7200 =
+                mbe_quality_frame_from_data("imbe7200", data, sizeof(data), frame7200, sizeof(frame7200));
+            const int bits7100 =
+                mbe_quality_frame_from_data("imbe7100", data, sizeof(data), frame7100, sizeof(frame7100));
+            assert(bits7200 == 184 && bits7100 == 168);
+            (void)bits7200;
+            (void)bits7100;
 
             cur = warm_cur;
             prev = warm_prev;
             enh = warm_enh;
             mbe_setThreadRngSeed(0x12345678u);
-            assert(mbe_processImbe7200x4400Framef(pcm7200, &result7200, (const char (*)[23])frame7200, decoded, &cur,
-                                                  &prev, &enh)
-                   == 0);
+            const int ret7200 = mbe_processImbe7200x4400Framef(pcm7200, &result7200, (const char (*)[23])frame7200,
+                                                               decoded, &cur, &prev, &enh);
+            assert(ret7200 == 0);
+            (void)ret7200;
             assert(memcmp(decoded, data, sizeof(data)) == 0);
             assert(((result7200.flags & MBE_PROCESS_FLAG_REPEAT) != 0u) == (b0 > 207));
+            const mbe_parms p25 = prev;
+            /* The soft P25 frame wrapper stores the same pitch. */
+            if (tag == 0u) {
+                mbe_soft_bit soft7200[184];
+                soft_from_bits(frame7200, soft7200, sizeof(soft7200) / sizeof(soft7200[0]));
+                cur = warm_cur;
+                prev = warm_prev;
+                enh = warm_enh;
+                const int soft_ret = mbe_processImbe7200x4400SoftFramef(
+                    pcm7100, &result7100, (const mbe_soft_bit(*)[23])soft7200, decoded, &cur, &prev, &enh);
+                assert(soft_ret == 0);
+                (void)soft_ret;
+                assert(b0 > 207 || within_an_ulp(prev.w0, imbe_p25_w0((int)b0)));
+            }
             cur = warm_cur;
             prev = warm_prev;
             enh = warm_enh;
             mbe_setThreadRngSeed(0x12345678u);
-            assert(mbe_processImbe7100x4400Framef(pcm7100, &result7100, (const char (*)[24])frame7100, decoded, &cur,
-                                                  &prev, &enh)
-                   == 0);
+            const int ret7100 = mbe_processImbe7100x4400Framef(pcm7100, &result7100, (const char (*)[24])frame7100,
+                                                               decoded, &cur, &prev, &enh);
+            assert(ret7100 == 0);
+            (void)ret7100;
             assert(memcmp(decoded, data, sizeof(data)) == 0);
             /* Only the ProVoice context flag tells the two results apart. */
             assert((result7100.flags & MBE_PROCESS_FLAG_PROVOICE) != 0u);
@@ -636,9 +757,68 @@ test_imbe_fundamental_roundtrip(void) {
             assert_same_result(&result7200, &result7100, 0);
             assert_float_pcm_sane(pcm7200);
             assert_float_pcm_sane(pcm7100);
-            assert(float_array_equal_exact(pcm7200, pcm7100, 160));
+            /* The same model but for the pitch: P25 plays DVSI's for b0,
+             * ProVoice the nominal one (L and K are the nominal pitch's for
+             * both); a repeated frame repeats the same model, which the two
+             * render each its own way (P25 under DVSI's low band, ProVoice
+             * under the second-order filter at 100 Hz; docs/dvsi-parity.md,
+             * "DVSI's low band"), so their samples are not compared. */
+            assert(p25.L == prev.L && p25.K == prev.K);
+            assert(float_array_equal_exact(p25.log2Ml, prev.log2Ml, 57));
+            if (b0 > 207) {
+                assert(float_array_equal_exact(&p25.w0, &prev.w0, 1));
+            } else {
+                /* ProVoice: eq 46's pitch in float. P25: eq 46 on the 2^-19
+                 * grid, at or below it by no more than the grid's largest
+                 * deficit. */
+                const float nominal = imbe_nominal_w0((int)b0);
+                assert(within_an_ulp(prev.w0, nominal));
+                assert(within_an_ulp(p25.w0, imbe_p25_w0((int)b0)));
+                const double ratio = (double)p25.w0 / (4.0 * M_PI / ((double)b0 + 39.5));
+                assert(ratio <= 1.0 + 1.0e-7 && 1.0 - ratio <= IMBE_GRID_DEFICIT_MAX * (1.0 + 1.0e-4));
+            }
         }
     }
+}
+
+/*
+ * A repeat plays the repeated model's pitch: a ProVoice stream that repeats
+ * its own history (frames with no valid pitch code after ProVoice voice
+ * frames) plays and keeps eq 46's nominal pitch, a P25 stream DVSI's. At b0
+ * 127, where the two lie 1.19e-4 apart.
+ */
+static void
+test_imbe_repeat_keeps_its_pitch(void) {
+    static const unsigned b0_indices[] = {0, 1, 2, 3, 4, 5, 85, 86};
+    for (int provoice = 0; provoice < 2; ++provoice) {
+        mbe_parms cur, prev, enh;
+        init_params(&cur, &prev, &enh);
+        for (int f = 0; f < 5; ++f) {
+            const unsigned b0 = (f < 3) ? 127u : 250u;
+            char data[88] = {0}, frame[184], decoded[88];
+            float pcm[160];
+            mbe_process_result result;
+            for (unsigned i = 0; i < 8; ++i) {
+                data[b0_indices[i]] = (char)((b0 >> (7u - i)) & 1u);
+            }
+            const int bits = mbe_quality_frame_from_data(provoice ? "imbe7100" : "imbe7200", data, sizeof(data), frame,
+                                                         sizeof(frame));
+            assert(bits == (provoice ? 168 : 184));
+            (void)bits;
+            const int ret = provoice ? mbe_processImbe7100x4400Framef(pcm, &result, (const char (*)[24])frame, decoded,
+                                                                      &cur, &prev, &enh)
+                                     : mbe_processImbe7200x4400Framef(pcm, &result, (const char (*)[23])frame, decoded,
+                                                                      &cur, &prev, &enh);
+            assert(ret == 0);
+            (void)ret;
+            assert(((result.flags & MBE_PROCESS_FLAG_REPEAT) != 0u) == (b0 > 207u));
+            const float want = provoice ? imbe_nominal_w0(127) : imbe_p25_w0(127);
+            assert(within_an_ulp(prev.w0, want));
+            assert(within_an_ulp(enh.w0, want));
+        }
+    }
+    /* The two pitches are told apart. */
+    assert(!within_an_ulp(imbe_nominal_w0(127), imbe_p25_w0(127)));
 }
 
 static void
@@ -661,6 +841,81 @@ assert_ambe2400_tone_spectrum(const float pcm[20][160], double frequency, int to
     if (tones_enabled) {
         assert(energy > 0.0);
         assert(2.0 * (real * real + imag * imag) / (count * energy) > 0.9999);
+    }
+}
+
+/*
+ * Whether the library computes its floats as written. With
+ * MBELIB_ENABLE_FAST_MATH, CMake builds the library with fast-math and defines
+ * MBELIB_TEST_LIBRARY_FAST_MATH for this test (the compilers' own macros cover
+ * a test compiled that way itself): the compiler may then compile a function
+ * inlined into one caller otherwise than where this test calls it (MSVC's
+ * link-time code generation), so a reference this test renders through the
+ * library can differ from the library's own samples by a few units in the last
+ * place. Such comparisons are exact in an IEEE build only.
+ */
+#if defined(MBELIB_TEST_LIBRARY_FAST_MATH) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
+#define K_LIBRARY_FAST_MATH 1
+#else
+#define K_LIBRARY_FAST_MATH 0
+#endif
+
+/* Library samples against a reference rendered through the library: bit for
+ * bit, or, where `tolerant` (K_LIBRARY_FAST_MATH, passed in so that the bound
+ * is computed in both modes), within 1e-5 * (1 + peak), peak the largest
+ * magnitude the reference holds. */
+static int
+samples_match_reference(const float* out, const float* want, size_t count, int tolerant) {
+    double peak = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        peak = fmax(peak, fabs((double)want[i]));
+    }
+    const double bound = 1e-5 * (1.0 + peak);
+    for (size_t i = 0; i < count; ++i) {
+        if (!float_array_equal_exact(&out[i], &want[i], 1)
+            && !(tolerant && fabs((double)out[i] - (double)want[i]) <= bound)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * Sample t, counted from the first tone frame's start, of the D-STAR single
+ * tone of ID 5..7 at `volume` as the library starts every tone that follows a
+ * frame that is not a tone frame, a fresh pulse train (DVSI's decoders start a
+ * tone so only after a frame with no voiced band, and continue a voiced
+ * frame's train into the tone): A cos(2 pi F (t - 16) + p),
+ * F = 2048 ID / 2^19 cycle per sample (harmonic ID / 16 + 1 = 1 of the
+ * fundamental 2048 ID / 1 steps of 2^-19), p the phase of DVSI's fixed
+ * high-pass at F (a third-order Butterworth at 75 Hz: 3 pi / 2 - atan(x) -
+ * atan2(x, 1 - x^2), x = F 8000 / 75), A the amplitude of the volume's level (3.540 + 0.35495
+ * (volume - 255) dB re an rms of 32768, over the output gain of 7). In double,
+ * from the documented formula alone, so that a wrong start phase fails.
+ */
+static double
+ambe2400_fresh_tone(int id, int volume, int t) {
+    const double f = (double)(2048 * id) / 524288.0;
+    const double x = f * 8000.0 / 75.0;
+    const double p = (1.5 * M_PI) - atan(x) - atan2(x, 1.0 - (x * x));
+    const double db = 3.540 + (0.35495 * (double)(volume - 255));
+    const double amplitude = sqrt(2.0) * 32768.0 * pow(10.0, db / 20.0) / 7.0;
+    return amplitude * cos((2.0 * M_PI * f * (double)(t - 16)) + p);
+}
+
+/* The tone's amplitude at `volume` (ambe2400_fresh_tone()). */
+static double
+ambe2400_tone_amplitude(int volume) {
+    return sqrt(2.0) * 32768.0 * pow(10.0, (3.540 + (0.35495 * (double)(volume - 255))) / 20.0) / 7.0;
+}
+
+/* The frames after the first, by the linked renderer from the state the
+ * first left: the stream goes on from the phases its first frame set. */
+static void
+ambe2400_tone_oracle(float tone[20][160], const char data[49], int id, const mbe_parms* after_first) {
+    mbe_parms state = *after_first;
+    for (int n = 1; n < 20; ++n) {
+        mbe_synthesizeTonefdstar(tone[n], data, &state, id);
     }
 }
 
@@ -691,7 +946,7 @@ test_ambe2400_accepted_tones(void) {
         for (int bit = 0; bit < 5; ++bit) {
             data[low_indices[bit]] = (char)((id >> (4 - bit)) & 1);
         }
-        assert(mbe_quality_frame_from_data("ambe2400", data, sizeof(data), frame, sizeof(frame)) == 96);
+        assert_status(mbe_quality_frame_from_data("ambe2400", data, sizeof(data), frame, sizeof(frame)), 96);
 
         init_params(&cur, &prev, &enh);
         double tone_energy = 0.0;
@@ -714,7 +969,7 @@ test_ambe2400_accepted_tones(void) {
                 damaged[24 + 11 + bit] ^= 1;
             }
             int total = cases[c].c0 + cases[c].protected;
-            assert(mbe_decodeAmbe3600x2400Frame((const char (*)[24])damaged, decoded, &context) == total);
+            assert_status(mbe_decodeAmbe3600x2400Frame((const char (*)[24])damaged, decoded, &context), total);
             assert(memcmp(decoded, data, sizeof(data)) == 0);
             assert(context.c0_errors == cases[c].c0);
             assert(context.protected_errors == cases[c].protected);
@@ -734,6 +989,9 @@ test_ambe2400_accepted_tones(void) {
                     assert_result_total(&result, ret);
                     assert(ret == total);
                     assert(memcmp(decoded, data, sizeof(data)) == 0);
+                    if (n == 0 && cases[c].accepted) {
+                        ambe2400_tone_oracle(tone, data, id, &cur);
+                    }
                     /* A rejected tone plays as a lost frame: a repeat, muted from the 4th in a
                      * row on, after the 4th's fade-out to DVSI-level noise (int16 0 or +-1). */
                     const unsigned lost = MBE_PROCESS_FLAG_TONE | MBE_PROCESS_FLAG_ERASURE | MBE_PROCESS_FLAG_REPEAT
@@ -741,14 +999,33 @@ test_ambe2400_accepted_tones(void) {
                     assert(result.flags
                            == (MBE_PROCESS_FLAG_C0_VALID | (cases[c].accepted ? MBE_PROCESS_FLAG_TONE : lost)));
                     assert_float_pcm_sane(pcm[n]);
-                    if (cases[c].accepted) {
+                    if (cases[c].accepted && tones_enabled) {
                         /* The first tone frame fades the tone in over its first 80
-                         * samples (under the last frame's fading speech). */
-                        const size_t from = (n == 0) ? 80u : 0u;
-                        assert(float_array_equal_exact(pcm[n] + from, tone[n] + from, 160 - from));
+                         * samples (under the last frame's fading speech): past them
+                         * the fresh tone, within 3e-4 of its amplitude of the formula
+                         * (computed here in double), then the frames the renderer
+                         * continues. */
+                        const int from = (n == 0) ? 80 : 0;
+                        const double amplitude = ambe2400_tone_amplitude(0);
+                        for (int i = from; i < 160; ++i) {
+                            const double want = ambe2400_fresh_tone(id, 0, (160 * n) + i);
+                            assert(fabs((double)pcm[n][i] - want) < 3e-4 * amplitude);
+                        }
+                        if (n > 0) {
+                            assert(samples_match_reference(pcm[n], tone[n], 160, K_LIBRARY_FAST_MATH));
+                        }
+                    } else if (cases[c].accepted) {
+                        /* No tones: silence past the first frame's fading speech,
+                         * every sample +0 or -0 by its bits. */
+                        const int from = (n == 0) ? 80 : 0;
+                        for (int i = from; i < 160; ++i) {
+                            uint32_t bits;
+                            memcpy(&bits, &pcm[n][i], sizeof(bits));
+                            assert((bits & 0x7FFFFFFFu) == 0u);
+                        }
                     } else if (n >= 4) {
                         short muted[160];
-                        mbe_floattoshort(pcm[n], muted);
+                        (void)short_from_float(AMBE2400, pcm[n], muted);
                         for (int i = 0; i < 160; ++i) {
                             assert(muted[i] >= -1 && muted[i] <= 1);
                         }
@@ -819,7 +1096,7 @@ static void
 test_ambe_error_counts(void) {
     char ambe_d[49], clean[4][24], frame[4][24], data[49];
     ambe_voice_bits(ambe_d);
-    assert(mbe_encodeAmbe3600x2450Frame(ambe_d, clean) == 0);
+    assert_status(mbe_encodeAmbe3600x2450Frame(ambe_d, clean), 0);
     for (size_t i = 0; i < sizeof(ambe2450_error_cases) / sizeof(ambe2450_error_cases[0]); ++i) {
         const struct ambe_error_case* c = &ambe2450_error_cases[i];
         memcpy(frame, clean, sizeof(frame));
@@ -836,20 +1113,21 @@ test_ambe_error_counts(void) {
         mbe_parms cur, prev, enh;
         float pcm[160];
         init_params(&cur, &prev, &enh);
-        assert(mbe_processAmbe3600x2450Framef(pcm, NULL, (const char (*)[24])clean, data, &cur, &prev, &enh) >= 0);
+        assert_status_ok(mbe_processAmbe3600x2450Framef(pcm, NULL, (const char (*)[24])clean, data, &cur, &prev, &enh));
         mbe_initProcessResult(&result);
-        assert(mbe_processAmbe3600x2450Framef(pcm, &result, (const char (*)[24])frame, data, &cur, &prev, &enh) >= 0);
+        assert_status_ok(
+            mbe_processAmbe3600x2450Framef(pcm, &result, (const char (*)[24])frame, data, &cur, &prev, &enh));
         assert(((result.flags & MBE_PROCESS_FLAG_REPEAT) != 0) == (c->want_c0 >= 4));
     }
 
     /* D-STAR counts corrected bits, parity bits included, as 5.5 does: a data
      * bit and a parity bit in C0 count 2. */
-    assert(mbe_encodeAmbe3600x2400Frame(ambe_d, clean) == 0);
+    assert_status(mbe_encodeAmbe3600x2400Frame(ambe_d, clean), 0);
     memcpy(frame, clean, sizeof(frame));
     frame[0][16] ^= 1;
     frame[0][4] ^= 1;
     mbe_process_result result;
-    assert(mbe_decodeAmbe3600x2400Frame((const char (*)[24])frame, data, &result) == 2);
+    assert_status(mbe_decodeAmbe3600x2400Frame((const char (*)[24])frame, data, &result), 2);
     assert(result.c0_errors == 2);
 }
 
@@ -860,7 +1138,7 @@ test_ambe2450_soft_error_counts(void) {
     char ambe_d[49], clean[4][24], frame[4][24], hard_d[49], soft_d[49];
     mbe_soft_bit soft[4][24];
     ambe_voice_bits(ambe_d);
-    assert(mbe_encodeAmbe3600x2450Frame(ambe_d, clean) == 0);
+    assert_status(mbe_encodeAmbe3600x2450Frame(ambe_d, clean), 0);
     for (size_t i = 0; i < sizeof(ambe2450_error_cases) / sizeof(ambe2450_error_cases[0]); ++i) {
         const struct ambe_error_case* c = &ambe2450_error_cases[i];
         memcpy(frame, clean, sizeof(frame));
@@ -868,7 +1146,7 @@ test_ambe2450_soft_error_counts(void) {
         mbe_process_result hard, weak;
         int hard_ret = mbe_decodeAmbe3600x2450Frame((const char (*)[24])frame, hard_d, &hard);
         soft_from_bits(&frame[0][0], &soft[0][0], 96u);
-        assert(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, soft_d, &weak) == hard_ret);
+        assert_status(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, soft_d, &weak), hard_ret);
         assert(weak.c0_errors == hard.c0_errors && memcmp(hard_d, soft_d, sizeof(hard_d)) == 0);
         /* The same flips marked unreliable (40 of 255): each counts 0.16,
          * rounded per codeword. */
@@ -879,7 +1157,7 @@ test_ambe2450_soft_error_counts(void) {
             soft[1][c->c1[k]].reliability = 40u;
         }
         int want = (((c->n0 * 40) + 127) / 255) + (((c->n1 * 40) + 127) / 255);
-        assert(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, soft_d, &weak) == want);
+        assert_status(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, soft_d, &weak), want);
         assert(memcmp(soft_d, ambe_d, sizeof(soft_d)) == 0);
     }
 }
@@ -904,14 +1182,14 @@ test_ambe2450_counted_codewords(void) {
         for (int use_soft = 0; use_soft < 2; ++use_soft) {
             mbe_process_result result;
             if (use_soft) {
-                assert(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, data, &result) >= 0);
-                assert(mbe_decodeAmbe3600x2400SoftFrame((const mbe_soft_bit(*)[24])soft, dstar, NULL) >= 0);
+                assert_status_ok(mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])soft, data, &result));
+                assert_status_ok(mbe_decodeAmbe3600x2400SoftFrame((const mbe_soft_bit(*)[24])soft, dstar, NULL));
             } else {
-                assert(mbe_decodeAmbe3600x2450Frame((const char (*)[24])frame, data, &result) >= 0);
-                assert(mbe_decodeAmbe3600x2400Frame((const char (*)[24])frame, dstar, NULL) >= 0);
+                assert_status_ok(mbe_decodeAmbe3600x2450Frame((const char (*)[24])frame, data, &result));
+                assert_status_ok(mbe_decodeAmbe3600x2400Frame((const char (*)[24])frame, dstar, NULL));
             }
             assert(memcmp(data, dstar, sizeof(data)) == 0);
-            assert(mbe_encodeAmbe3600x2450Frame(data, corrected) == 0);
+            assert_status(mbe_encodeAmbe3600x2450Frame(data, corrected), 0);
             int cost[2] = {0, 0};
             for (int i = 0; i < 2; ++i) {
                 for (int j = 0; j < 24 - i; ++j) {
@@ -943,9 +1221,199 @@ test_ambe2450_ecc_alias(void) {
         }
         memcpy(aliased, frame, sizeof(frame));
         int errors = mbe_eccAmbe3600x2450Data(frame, data);
-        assert(mbe_eccAmbe3600x2450Data(aliased, (char*)aliased) == errors);
+        assert_status(mbe_eccAmbe3600x2450Data(aliased, (char*)aliased), errors);
         assert(memcmp(data, aliased, sizeof(data)) == 0);
     }
+}
+
+/* A codec path whose muted 16-bit output test_muted_short_noise() checks. */
+struct muted_short_path {
+    const char* name;
+    enum fixture_mode mode;
+    int (*dataf)(float*, mbe_process_result*, const char[49], mbe_parms*, mbe_parms*, mbe_parms*);
+    int (*data)(short*, mbe_process_result*, const char[49], mbe_parms*, mbe_parms*, mbe_parms*);
+    int errors;            /* corrected bits per frame, enough for the error rate to mute */
+    float noise_amplitude; /* of the mute noise, on the 16-bit scale */
+    float output_gain;     /* the most the path's output filter can raise a sample of it (the sum of the magnitudes
+                              of its impulse response; 1 for none) */
+};
+
+#define MUTED_SHORT_FRAMES 200
+
+/* A voice frame of either AMBE codec: b0's top bit (bit 0) clear keeps b0
+ * below 64, clear of the tone, erasure and silence codes. */
+static void
+muted_short_voice_frame(char ambe_d[49], uint32_t* state) {
+    for (int i = 0; i < 49; ++i) {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        ambe_d[i] = (char)(*state & 1u);
+    }
+    ambe_d[0] = 0;
+}
+
+/* One pass over the stream through the float (pcm_f) or the short (pcm_s)
+ * entry point, from a freshly initialized and seeded state. */
+static void
+muted_short_pass(const struct muted_short_path* path, float (*pcm_f)[160], short (*pcm_s)[160], unsigned* flags) {
+    mbe_parms cur, prev, enh;
+    uint32_t state = 0x6d757465u;
+    init_params(&cur, &prev, &enh);
+    for (int n = 0; n < MUTED_SHORT_FRAMES; ++n) {
+        char ambe_d[49];
+        mbe_process_result result;
+        muted_short_voice_frame(ambe_d, &state);
+        mbe_initProcessResult(&result);
+        result.flags = MBE_PROCESS_FLAG_C0_VALID;
+        result.protected_errors = path->errors;
+        result.total_errors = path->errors;
+        const int ret = pcm_f ? path->dataf(pcm_f[n], &result, ambe_d, &cur, &prev, &enh)
+                              : path->data(pcm_s[n], &result, ambe_d, &cur, &prev, &enh);
+        assert(ret == path->errors);
+        flags[n] = result.flags;
+    }
+}
+
+/*
+ * A muted frame's noise: in the float output it stays within the path's noise
+ * amplitude (under one 16-bit step), and the short entry point rounds it to 0
+ * on about two thirds of the samples and +-1 on the rest, as DVSI's muted
+ * output is. The first muted frame of a run may carry the last frame fading
+ * out over its first 80 samples, so only its second half counts; rate 33 runs
+ * its output through DVSI's fixed high-pass over time, which rings that fade
+ * out past them, so there the whole first muted frame is left out, and the
+ * noise is bounded by its amplitude times that filter's gain over time. The
+ * short pass, run separately on the same stream, flags every frame as the
+ * float pass does and returns the rounding of its samples.
+ */
+static void
+test_muted_short_noise(const struct muted_short_path* path) {
+    static float pcm_f[MUTED_SHORT_FRAMES][160];
+    static short pcm_s[MUTED_SHORT_FRAMES][160];
+    unsigned flags_f[MUTED_SHORT_FRAMES], flags_s[MUTED_SHORT_FRAMES];
+    size_t counts[3] = {0, 0, 0}; /* -1, 0, +1 */
+    int muted = 0;
+    size_t total = 0;
+    muted_short_pass(path, pcm_f, NULL, flags_f);
+    muted_short_pass(path, NULL, pcm_s, flags_s);
+    for (int n = 0; n < MUTED_SHORT_FRAMES; ++n) {
+        short want[160];
+        assert(flags_s[n] == flags_f[n]);
+        (void)short_from_float(path->mode, pcm_f[n], want);
+        assert(memcmp(want, pcm_s[n], sizeof(want)) == 0);
+        if ((flags_f[n] & MBE_PROCESS_FLAG_MUTE) == 0u) {
+            continue;
+        }
+        ++muted;
+        const int onset = (n == 0) || (flags_f[n - 1] & MBE_PROCESS_FLAG_MUTE) == 0u;
+        const int filtered = path->output_gain > 1.0f;
+        for (int i = onset ? (filtered ? 160 : 80) : 0; i < 160; ++i) {
+            assert(fabsf(pcm_f[n][i]) * 7.0f <= path->noise_amplitude * path->output_gain * 1.0001f);
+            assert(pcm_s[n][i] >= -1 && pcm_s[n][i] <= 1);
+            ++counts[pcm_s[n][i] + 1];
+            ++total;
+        }
+    }
+    assert(muted > 100);
+    const double zero = (double)counts[1] / (double)total;
+    const double minus = (double)counts[0] / (double)total;
+    const double plus = (double)counts[2] / (double)total;
+    printf("%s muted short output over %d frames: 0 %.3f, -1 %.3f, +1 %.3f\n", path->name, muted, zero, minus, plus);
+    assert(zero > 0.62 && zero < 0.71);
+    assert(minus > 0.13 && minus < 0.20);
+    assert(plus > 0.13 && plus < 0.20);
+}
+
+/*
+ * P25's 16-bit entry points on frames that repeat and frames that mute: a
+ * stream of four voice frames, then four lost frames (b0 255: repeats 1 to 3,
+ * the 4th muted, the TIA-102.BABA 7.8 noise), through the
+ * data path, the hard frame path and the soft frame path, each with and
+ * without a result pointer. The 16-bit twin runs on its own states with the
+ * thread's generator seeded alike before each call; every sample must be the
+ * rounding to nearest of the float twin's, and the repeats and the muted
+ * frames must each hold samples that rounding and truncation tell apart.
+ */
+static void
+test_imbe7200_short_on_repeats_and_mutes(void) {
+    char data[8][88], frames[8][184];
+    for (int n = 0; n < 8; ++n) {
+        if (n < 4) {
+            tagged_data(data[n], 88, 0x51u + (unsigned)n);
+            memset(data[n], 0, 6);
+        } else {
+            memset(data[n], 0, 88);
+            memset(data[n], 1, 6);
+            data[n][85] = 1;
+            data[n][86] = 1;
+        }
+        assert_status(mbe_quality_frame_from_data("imbe7200", data[n], 88, frames[n], sizeof(frames[n])), 184);
+    }
+    int cases = 0;
+    for (int path = 0; path < 3; ++path) {
+        for (int with_result = 0; with_result < 2; ++with_result) {
+            mbe_parms fc, fp, fe, sc, sp, se;
+            mbe_initMbeParms(&fc, &fp, &fe);
+            mbe_initMbeParms(&sc, &sp, &se);
+            int repeat_tells = 0, mute_tells = 0, repeats = 0, mutes = 0;
+            for (int n = 0; n < 8; ++n) {
+                float pcm[160];
+                short pcm_s[160], want[160];
+                char decoded[88];
+                mbe_soft_bit soft[184];
+                mbe_process_result rf, rs;
+                mbe_process_result* const res_f = with_result ? &rf : NULL;
+                mbe_process_result* const res_s = with_result ? &rs : NULL;
+                mbe_initProcessResult(&rf);
+                mbe_initProcessResult(&rs);
+                soft_from_bits(frames[n], soft, 184);
+                int ret_f, ret_s;
+                mbe_setThreadRngSeed(0x7100u + (uint32_t)n);
+                if (path == 0) {
+                    ret_f = mbe_processImbe4400Dataf(pcm, res_f, data[n], &fc, &fp, &fe);
+                } else if (path == 1) {
+                    ret_f = mbe_processImbe7200x4400Framef(pcm, res_f, (const char (*)[23])frames[n], decoded, &fc, &fp,
+                                                           &fe);
+                } else {
+                    ret_f = mbe_processImbe7200x4400SoftFramef(pcm, res_f, (const mbe_soft_bit(*)[23])soft, decoded,
+                                                               &fc, &fp, &fe);
+                }
+                mbe_setThreadRngSeed(0x7100u + (uint32_t)n);
+                if (path == 0) {
+                    ret_s = mbe_processImbe4400Data(pcm_s, res_s, data[n], &sc, &sp, &se);
+                } else if (path == 1) {
+                    ret_s = mbe_processImbe7200x4400Frame(pcm_s, res_s, (const char (*)[23])frames[n], decoded, &sc,
+                                                          &sp, &se);
+                } else {
+                    ret_s = mbe_processImbe7200x4400SoftFrame(pcm_s, res_s, (const mbe_soft_bit(*)[23])soft, decoded,
+                                                              &sc, &sp, &se);
+                }
+                assert(ret_f >= 0 && ret_f == ret_s);
+                /* The events by the stream's own accounting: the float twin's flags where it has a result. */
+                const int repeat = n >= 4 && n < 7, mute = n == 7;
+                if (with_result) {
+                    assert(rf.flags == rs.flags);
+                    assert(((rf.flags & MBE_PROCESS_FLAG_REPEAT) != 0u) == (n >= 4));
+                    assert(((rf.flags & MBE_PROCESS_FLAG_MUTE) != 0u) == mute);
+                }
+                const int tells = short_from_float(IMBE7200, pcm, want);
+                for (int i = 0; i < 160; ++i) {
+                    assert(pcm_s[i] == want[i]);
+                }
+                repeats += repeat;
+                mutes += mute;
+                repeat_tells += repeat ? tells : 0;
+                mute_tells += mute ? tells : 0;
+            }
+            assert(repeats == 3 && mutes == 1 && repeat_tells > 0 && mute_tells > 0);
+            ++cases;
+        }
+    }
+    printf(
+        "P25 16-bit entry points on repeats and mutes: %d cases (data, hard and soft frame paths, with and without a "
+        "result), every sample the rounding of the float twin's, rounding told from truncation in both\n",
+        cases);
 }
 
 int
@@ -964,6 +1432,16 @@ main(void) {
     test_ambe2450_equivalence();
     test_ambe2400_equivalence();
     test_imbe_fundamental_roundtrip();
+    test_imbe_repeat_keeps_its_pitch();
+    test_imbe7200_short_on_repeats_and_mutes();
     test_ambe2400_accepted_tones();
+    static const struct muted_short_path dstar = {
+        "ambe2400", AMBE2400, mbe_processAmbe2400Dataf, mbe_processAmbe2400Data, 7, 0.75f, 1.0f,
+    };
+    test_muted_short_noise(&dstar);
+    static const struct muted_short_path rate33 = {
+        "ambe2450", AMBE2450, mbe_processAmbe2450Dataf, mbe_processAmbe2450Data, 7, 0.75f, 2.7327f,
+    };
+    test_muted_short_noise(&rate33);
     return 0;
 }

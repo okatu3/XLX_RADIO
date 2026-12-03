@@ -11,8 +11,7 @@ the library.
   `mbe_neo::mbe_static`, or `libmbe-neo` through pkg-config.
 - Public API: declarations under `include/mbelib-neo/`.
 - Codec implementation: project-owned C sources under `src/`.
-- Vendored FFT implementation: PFFFT/FFTPACK sources under
-  `src/external/pffft/`.
+- Embedded FFT implementation: pffft-neo, pinned in `tools/ci-dependency-pins.env`.
 - Build and packaging system: CMake, CMake presets, install rules, CMake package
   export, and pkg-config metadata.
 - Test and validation system: CTest executables under `tests/`, fuzz targets
@@ -29,6 +28,8 @@ the library.
   every encoder.
 - `src/ambe/ambe_encoder.c`: spectral amplitude quantization and frame FEC
   shared by the two AMBE encoders.
+- `src/ambe/ambe_enc_search.c`: the AMBE encoders' joint, amplitude-weighted
+  refinement of their six spectral vector indices.
 - `src/ambe/ambe3600x2400_enc.c`: D-STAR voicing, pitch law, bit layout and
   tone frames.
 - `src/ambe/ambe3600x2450_enc.c`: AMBE+2 2450 quantization (TIA-102.BABA-1
@@ -107,13 +108,12 @@ Install rules export:
 
 ## Dependency Architecture
 
-The compiled third-party code is a pinned PFFFT fork, downloaded and verified
+The compiled third-party code is pffft-neo at a pinned revision, downloaded and verified
 at configure time (or supplied locally for offline builds). Its two production
 C sources compile directly into both libraries; only `mbe_unvoiced_fft.c` may
 include its headers. Debug disables explicit FMA as well as contraction, scalar
-mode uses scalar-one, and SIMD backend selection follows compiler features
-(PFFFT is not dispatched at run time; the library's own AVX2/FMA kernel copies
-are, see [run-time dispatch](build-installation.md#run-time-avx2fma-dispatch)).
+mode uses one lane, and SIMD builds use the FFT backend selected by compiler
+features and pffft-neo's CPU/size dispatch. See [run-time dispatch](build-installation.md#run-time-avx2fma-dispatch).
 CI and analysis
 tools are managed through pinned workflow actions, hashed Python requirement
 files, and documented supply-chain guardrails.

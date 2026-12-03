@@ -1,4 +1,4 @@
-/* Software AMBE on an unmodified mbelib-neo (components/mbelib_neo/vendor/mbelib-neo, release 2.6.8), called the
+/* Software AMBE on an unmodified mbelib-neo (components/mbelib_neo/vendor/mbelib-neo, release 2.6.14), called the
  * way jcmerg/tcd-mbelib-neo-plugin calls it: one encoder with its prediction history, one decoder with its own,
  * both started afresh for each transmission. No processing of the audio before or after the vocoder. */
 #include "ambe_codec.h"
