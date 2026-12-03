@@ -467,6 +467,11 @@ def read_pcm(path):
     return np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float64)
 
 
+def pcm_sha256(path):
+    """SHA-256 of the int16 samples of a raw s16le file or a 16-bit mono WAV (its header left out)."""
+    return hashlib.sha256(read_pcm(path).astype("<i2").tobytes()).hexdigest()
+
+
 def load_json(path):
     return json.loads(Path(path).read_text())
 
@@ -772,8 +777,9 @@ def score_tone_vector(tools, vectors, mode, name, work, encoder=False, decode_to
         if "shift" in agreement:
             used["encoder_tone_shift"] = agreement.pop("shift")
         metrics.update(agreement)
+    # The decode's hash stays outside "tone": flatten() averages and reduces every metric there.
     return {"mode": mode, "name": name, "partition": "tones", "tone": metrics, "lags": used,
-            "alignment": {"vs_dvsi": versus["alignment_corr"]}}
+            "alignment": {"vs_dvsi": versus["alignment_corr"]}, "pcm_sha256": pcm_sha256(f"{base}_ours.wav")}
 
 
 # --------------------------------------------------------------------------------------------
@@ -847,6 +853,46 @@ def frame_lsd(decoded, reference, lag, gain):
     return [total / n if n else None for total, n in zip(sums, counts)]
 
 
+def finite_pair(value, previous):
+    """Whether two measurements and their difference are finite numbers."""
+    try:
+        return all(math.isfinite(float(x)) for x in (value, previous, value - previous))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def valid_digest(value):
+    """Whether `value` is a SHA-256 digest as the scoreboard records one: 64 hexadecimal characters."""
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
+def channel_decisions(result):
+    """A channel vector's per-frame mute decisions, or None where they are not measured: `frames` a dict, `muted` a
+    list of booleans (a null is no decision), and as many as the run decoded (`frames.decoded`, a whole number), so
+    that a list short by the same amount in two runs is no comparison of the whole vector."""
+    frames = result.get("frames")
+    if not isinstance(frames, dict):
+        return None
+    muted, decoded = frames.get("muted"), frames.get("decoded")
+    if not isinstance(muted, list) or not all(isinstance(value, bool) for value in muted):
+        return None
+    if isinstance(decoded, bool) or not isinstance(decoded, int) or len(muted) != decoded:
+        return None
+    return muted
+
+
+def channel_frames_measured(result):
+    """Whether a channel vector's frame records can be read: its mute decisions (channel_decisions()), the reference
+    frames' lists (loud and dvsi_muted, of one length) and the per-frame distances (a list, which may end early: the
+    frames it does not reach count as unmeasured, channel_lsd())."""
+    if channel_decisions(result) is None:
+        return False
+    frames = result["frames"]
+    loud, dvsi_muted, lsd = (frames.get(key) for key in ("loud", "dvsi_muted", "lsd"))
+    return isinstance(loud, list) and isinstance(dvsi_muted, list) and isinstance(lsd, list) and len(loud) == len(
+        dvsi_muted)
+
+
 def covered_unmuted(muted, lag, count):
     """Per reference frame g, whether all our samples under it (from 160 g + lag) come from frames we did
     not mute."""
@@ -863,6 +909,10 @@ def channel_lsd(*runs):
     next to them (a frame's spectra reach into its neighbours): neither a loud frame DVSI mutes nor one
     under a frame a run muted. Coverage is their share of all the loud frames DVSI leaves unmuted, so
     frames a run did not measure count as lost; LSD is None without any such frame."""
+    if not all(channel_frames_measured(run) for run in runs):
+        # Missing or incomplete records (a null decision, fewer decisions than frames decoded, no frames at all)
+        # are no unmuted frames: the vector is unmeasured.
+        return [None] * len(runs), None
     frames = runs[0]["frames"]
     count = len(frames["loud"])
     eligible = [frames["loud"][g] and not frames["dvsi_muted"][g] for g in range(count)]
@@ -919,7 +969,8 @@ def score_channel_vector(tools, vectors, mode, name, work, lags=None):
     metrics["errors_per_frame"] = mean([record["errors"] for record in records])
     return {"mode": mode, "name": name, "partition": "channel", "kind": kind, "channel": metrics,
             "lags": {"clean_vs_dvsi": lag}, "alignment": {"clean_vs_dvsi": corr},
-            "frames": {"loud": loud, "dvsi_muted": dvsi_muted, "muted": muted,
+            "pcm_sha256": pcm_sha256(f"{base}_ours.wav"),
+            "frames": {"loud": loud, "dvsi_muted": dvsi_muted, "muted": muted, "decoded": len(records),
                        "lsd": frame_lsd(read_pcm(f"{base}_ours.wav"), dvsi_errored, lag, gain)}}
 
 
@@ -1053,11 +1104,33 @@ def encoder_row_changes(candidate, baseline):
     return counts
 
 
+def encoder_rows_unhashed(candidate, baseline):
+    """Per mode, the speech vectors (development, validation, final) of either run whose encoder-row hash
+    is missing on either side: a vector one run did not encode, or encoded without a hash.
+
+    encoder_row_changes() skips a vector whose baseline has no hash, so its count of 0 alone does not
+    say that every expected encoding was compared; a gate that also holds this count to 0 does. Tone
+    encodings record no row hash and are not expected here.
+    """
+    def hashes(report):
+        return {(r["mode"], r["name"]): (r.get("encoder") or {}).get("rows_sha256") for r in report["vectors"]
+                if "ours" in r and r.get("partition") in SPEECH_PARTITIONS}
+    before, after = hashes(baseline), hashes(candidate)
+    counts = {}
+    for mode, name in set(before) | set(after):
+        missing = not valid_digest(before.get((mode, name))) or not valid_digest(after.get((mode, name)))
+        counts[mode] = counts.get(mode, 0) + missing
+    return counts
+
+
 def add_encoder_row_changes(summary, candidate, baseline):
-    """Expose encoder_row_changes() as encoder.rows_changed_vectors in every speech group of each mode."""
-    for mode, count in encoder_row_changes(candidate, baseline).items():
-        for group in [key for key in summary if key.startswith(f"{mode}/") and not key.endswith("/tones")]:
-            summary[group]["mean"]["encoder.rows_changed_vectors"] = count
+    """Expose encoder_row_changes() as encoder.rows_changed_vectors, and encoder_rows_unhashed() as
+    encoder.rows_unhashed_vectors, in every speech group of each mode."""
+    for metric, counts in (("encoder.rows_changed_vectors", encoder_row_changes(candidate, baseline)),
+                           ("encoder.rows_unhashed_vectors", encoder_rows_unhashed(candidate, baseline))):
+        for mode, count in counts.items():
+            for group in [key for key in summary if key.startswith(f"{mode}/") and not key.endswith("/tones")]:
+                summary[group]["mean"][metric] = count
 
 
 def add_pcm_changes(summary, candidate, baseline):
@@ -1066,6 +1139,86 @@ def add_pcm_changes(summary, candidate, baseline):
         groups = [key for key in summary if key.startswith(f"{mode}/")] or [f"{mode}/tones"]
         for group in set(groups) | {f"{mode}/tones"}:
             summary.setdefault(group, {"vectors": [], "mean": {}})["mean"]["speech.pcm_changed_vectors"] = count
+
+
+def decode_hash_comparison(candidate, baseline, partition):
+    """Per mode, the baseline's vectors of `partition` ("tones" or "channel") split by their decode's hash:
+    (names whose hash differs in the candidate, names with no hash on one side or missing from the
+    candidate), each sorted."""
+    after = {(r["mode"], r["name"]): r.get("pcm_sha256") for r in candidate["vectors"]
+             if r.get("partition") == partition}
+    split = {}
+    for result in baseline["vectors"]:
+        if result.get("partition") != partition:
+            continue
+        before, now = result.get("pcm_sha256"), after.get((result["mode"], result["name"]))
+        differing, unhashed = split.setdefault(result["mode"], ([], []))
+        if not valid_digest(before) or not valid_digest(now):
+            unhashed.append(result["name"])
+        elif before != now:
+            differing.append(result["name"])
+    return {mode: (sorted(differing), sorted(unhashed)) for mode, (differing, unhashed) in split.items()}
+
+
+def decode_changed_names(candidate, baseline, partition):
+    """Per mode, the names of the baseline's vectors of `partition` whose two hashes differ, sorted: a
+    measured change only (a missing hash is no evidence that a decode changed)."""
+    return {mode: pair[0] for mode, pair in decode_hash_comparison(candidate, baseline, partition).items()}
+
+
+def decode_changes(candidate, baseline, partition):
+    """Per mode, the baseline's vectors of `partition` whose decode of DVSI's bits differs in the candidate.
+
+    As in pcm_changes(), a vector missing from the candidate, or without a hash on either side, counts as
+    changed, so a baseline scored by a tool that recorded none cannot pass an identity gate.
+    """
+    return {mode: len(differing) + len(unhashed)
+            for mode, (differing, unhashed) in decode_hash_comparison(candidate, baseline, partition).items()}
+
+
+def add_decode_changes(summary, candidate, baseline):
+    """Expose decode_changes() as tone.pcm_changed_vectors in each mode's tones group and as
+    channel.pcm_changed_vectors in its channel group (after aggregate(), so no mean or worst-vector
+    reduction sees them), and the changed vectors' names under the group's "changed" entry, which the
+    changed_names rule reads."""
+    for partition, metric in (("tones", "tone.pcm_changed_vectors"), ("channel", "channel.pcm_changed_vectors")):
+        for mode, (differing, unhashed) in decode_hash_comparison(candidate, baseline, partition).items():
+            entry = summary.setdefault(f"{mode}/{partition}", {"vectors": [], "mean": {}})
+            entry["mean"][metric] = len(differing) + len(unhashed)
+            entry.setdefault("changed", {})[metric] = differing
+            entry.setdefault("unhashed", {})[metric] = unhashed
+
+
+def mute_comparison(candidate, baseline):
+    """Per mode, the baseline's channel vectors split by their per-frame mute decisions (`frames.muted`, length
+    included) against the candidate's: (names whose decisions differ, names with no decisions on one side or missing
+    from the candidate), each sorted. mute_agreement is a share of the loud frames that agree with DVSI's; this
+    compares every frame's decision with the baseline's."""
+    decisions = channel_decisions
+    after = {(r["mode"], r["name"]): decisions(r) for r in candidate["vectors"] if r.get("partition") == "channel"}
+    split = {}
+    for result in baseline["vectors"]:
+        if result.get("partition") != "channel":
+            continue
+        before, now = decisions(result), after.get((result["mode"], result["name"]))
+        differing, missing = split.setdefault(result["mode"], ([], []))
+        if before is None or now is None:
+            missing.append(result["name"])
+        elif before != now:
+            differing.append(result["name"])
+    return {mode: (sorted(differing), sorted(missing)) for mode, (differing, missing) in split.items()}
+
+
+def add_mute_changes(summary, candidate, baseline):
+    """Expose mute_comparison() as channel.mute_changed_vectors in each mode's channel group, with the names under
+    the group's "changed" and "unhashed" entries, which the changed_names rule reads (a vector without decisions on
+    one side is no measured change, and fails that rule)."""
+    metric = "channel.mute_changed_vectors"
+    for mode, (differing, missing) in mute_comparison(candidate, baseline).items():
+        entry = summary.setdefault(f"{mode}/channel", {"vectors": [], "mean": {}})
+        entry["mean"][metric] = len(differing) + len(missing)
+        entry.setdefault("changed", {})[metric] = differing
+        entry.setdefault("unhashed", {})[metric] = missing
 
 
 def bootstrap_interval(groups, replicates=2000, seed=0x5EED):
@@ -1121,6 +1274,10 @@ def compare(candidate, baseline):
         for key in sorted(set(after) | set(before)):
             value, previous = after.get(key), before.get(key)
             if value is not None and previous is not None:
+                if not finite_pair(value, previous):
+                    # A non-finite measurement or delta is no paired measurement.
+                    unpaired.setdefault(name, {}).setdefault(key, []).append(result["name"])
+                    continue
                 group.setdefault(key, []).append((result["name"], value - previous))
             elif value is not None or previous is not None:
                 # Measured in one run only (an alignment failure, a vector missing from the baseline).
@@ -1148,6 +1305,7 @@ def compare(candidate, baseline):
                                    "worst": max(items, key=lambda item: abs(item[1])) if items else None,
                                    "min": min(deltas) if deltas else None, "max": max(deltas) if deltas else None,
                                    "n": len(items), "groups": len(recordings), "vectors": scored.get(group, 0),
+                                   "paired": sorted(name for name, _ in items),
                                    "unpaired": unpaired.get(group, {}).get(key, [])}
             shares = coverage.get(group, {}).get(key)
             if shares is not None:
@@ -1207,8 +1365,17 @@ def check_gates(gates, candidate_summary, comparison):
         for mode in modes:
             group = f"{mode}/{gates['partition']}"
             metric = check["metric"]
-            ok, detail = evaluate_check(check, metric, candidate_summary.get(group, {}).get("mean", {}),
-                                        comparison.get(group, {}))
+            if check["rule"] == "changed_names":
+                # The vectors whose two hashes differ, by name: exactly the declared ones, and every vector
+                # of the group hashed in both runs (a missing hash is no measured change).
+                entry = candidate_summary.get(group, {})
+                changed = entry.get("changed", {}).get(metric)
+                unhashed = entry.get("unhashed", {}).get(metric)
+                ok = changed is not None and unhashed == [] and sorted(changed) == sorted(check["value"])
+                detail = f"changed={changed} unhashed={unhashed} declared={sorted(check['value'])}"
+            else:
+                ok, detail = evaluate_check(check, metric, candidate_summary.get(group, {}).get("mean", {}),
+                                            comparison.get(group, {}))
             passed &= ok
             lines.append(f"{'PASS' if ok else 'FAIL'} {group} {metric} {check['rule']}: {detail}")
     return passed, lines
@@ -1227,6 +1394,12 @@ def evaluate_check(check, metric, means, deltas):
         return False, "no paired data"
     if entry.get("unpaired"):
         return False, f"unpaired vectors {entry['unpaired']}"
+    if "require_vectors" in check:
+        # The named vectors must each be measured in both runs: a metric missing from both for one of them
+        # is not unpaired, and would otherwise only shrink the check's denominator.
+        missing = sorted(set(check["require_vectors"]) - set(entry.get("paired", [])))
+        if missing:
+            return False, f"no paired measurement for {missing}"
     if check.get("every_vector") and entry["n"] < entry.get("vectors", 0):
         # A metric neither run reports for a vector (one only reported under a condition, say) is not
         # unpaired; a check that needs it everywhere says so.
@@ -1384,6 +1557,8 @@ def main():
         except ValueError as error:
             sys.exit(str(error))
         add_pcm_changes(summary, report, baseline)
+        add_decode_changes(summary, report, baseline)
+        add_mute_changes(summary, report, baseline)
         add_encoder_row_changes(summary, report, baseline)
     (args.out / "scoreboard.json").write_text(json.dumps(report, indent=1) + "\n")
     (args.out / "scoreboard.md").write_text(markdown(summary) + "\n")

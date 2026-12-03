@@ -9,22 +9,41 @@
  */
 
 #include <assert.h>
+#include <fenv.h>
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 #include <string.h>
 
 #include "ambe3600x2400_const.h"
+#include "ambe3600x2400_internal.h"
 #include "ambe3600x2450_const.h"
 #include "ambe3600x2450_internal.h"
+#include "ambe_common.h"
 #include "mbe_adaptive.h"
+#include "mbe_low_band.h"
+#include "mbe_math.h"
+#include "mbe_pulsed.h"
 #include "mbe_subframe.h"
 #include "mbe_tone.h"
 #include "mbe_unvoiced_fft.h"
 #include "mbelib-neo/mbelib.h"
+
+/* A call's status, at least 0: the call is made by the caller, outside assert(). */
+static void
+expect_ok(int status) {
+    assert(status >= 0);
+}
+
+/* A call's status, `want`: the call is made by the caller, outside assert(). */
+static void
+expect_status(int status, int want) {
+    assert(status == want);
+}
 
 /**
  * @brief Zero-initialize a bit array of length n.
@@ -90,6 +109,16 @@ set_ambe2450_b0(char ambe_d[49], int b0) {
     ambe_d[37] = (char)((b0 >> 2) & 1);
     ambe_d[38] = (char)((b0 >> 1) & 1);
     ambe_d[39] = (char)((b0 >> 0) & 1);
+}
+
+/* AMBE 2450 V/UV row b1 (5 bits): `b1 = d4<<4 | d5<<3 | d6<<2 | d7<<1 | d35`. */
+static void
+set_ambe2450_b1(char ambe_d[49], int b1) {
+    ambe_d[4] = (char)((b1 >> 4) & 1);
+    ambe_d[5] = (char)((b1 >> 3) & 1);
+    ambe_d[6] = (char)((b1 >> 2) & 1);
+    ambe_d[7] = (char)((b1 >> 1) & 1);
+    ambe_d[35] = (char)(b1 & 1);
 }
 
 /**
@@ -535,6 +564,116 @@ test_low_band_phase(void) {
     assert(mbe_low_band_phase(0.0f) == 0.0f && mbe_low_band_phase(-5.0f) == 0.0f);
 }
 
+/*
+ * DVSI's fixed high-pass (mbe_low_band.h): a third-order Butterworth at 75 Hz,
+ * H(s) = s^3 / ((s + 1)(s^2 + s + 1)) at s = j hz / 75, here from its three
+ * factors in double (the library forms the closed form x^3 / sqrt(1 + x^6)
+ * and the angle 3 pi / 2 - atan(x) - atan2(x, 1 - x^2)): gain and phase within
+ * 2e-7 at every bin of the unvoiced transform (k 8000 / 256 Hz, k 0..128, 0 and
+ * Nyquist among them) and on a sweep of harmonic frequencies, 1/sqrt(2) and
+ * 3 pi / 4 at 75 Hz exactly; 0 for both at 0 and below, and at a subnormal
+ * frequency a gain of 0 and no NaN. The second-order filter at 100 Hz, which
+ * ProVoice and the public synthesizer keep, is the tests above's.
+ */
+static double
+dvsi_band_gain(double hz) {
+    const double x = hz / 75.0;
+    return (x * x * x) / (sqrt(1.0 + (x * x)) * sqrt(((1.0 - (x * x)) * (1.0 - (x * x))) + (x * x)));
+}
+
+static double
+dvsi_band_phase(double hz) {
+    const double x = hz / 75.0;
+    return (1.5 * M_PI) - atan2(x, 1.0) - atan2(x, 1.0 - (x * x));
+}
+
+/* A float's bit pattern, and a float of a bit pattern. */
+static uint32_t
+low_band_bits(float x) {
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    return bits;
+}
+
+static float
+low_band_float(uint32_t bits) {
+    float x;
+    memcpy(&x, &bits, sizeof(x));
+    return x;
+}
+
+/* The phase far above the corner from its series in u = 75 / hz (not the
+ * library's closed form): 2 u + u^3 / 3 + 2 u^5 / 5, whose next term lies
+ * under 1e-12 of the sum for hz from 75 kHz up. */
+static double
+dvsi_band_phase_far(double hz) {
+    const double u = 75.0 / hz;
+    return (2.0 * u) + ((u * u * u) / 3.0) + ((2.0 * u * u * u * u * u) / 5.0);
+}
+
+/* Whether `got` is `want` within `relative` of it. */
+static int
+low_band_near(float got, double want, double relative) {
+    return fabs((double)got - want) <= relative * fabs(want);
+}
+
+/*
+ * DVSI's fixed high-pass, mbe_low_band_dvsi_gain() and mbe_low_band_dvsi_phase(),
+ * over every class of float: against the factored form (dvsi_band_gain(),
+ * dvsi_band_phase()) at the transform's bins and a sweep within 2e-7; at the
+ * corner sqrt(1/2) and 3 pi / 4; by bit pattern 0 for both at +0, -0, every
+ * subnormal tried, negative values, -infinity and NaNs of either sign; 1 and 0
+ * at +infinity; at FLT_MIN, the smallest value that is a frequency, a gain of
+ * 0 and the limit 3 pi / 2 (to 1e-6); far above the corner, where the phase
+ * is about 2 / x, the series dvsi_band_phase_far() to 2e-7 of the value (1e30
+ * Hz included, where the difference of 3 pi / 2 and two arctangents gives 0)
+ * on both sides of the library's switch to the uncancelled form (x 1024,
+ * 76.8 kHz), and the gain exactly 1 up to FLT_MAX.
+ */
+static void
+test_low_band_dvsi(void) {
+    for (int k = 1; k <= 128; ++k) {
+        const float hz = (float)k * (8000.0f / 256.0f);
+        assert(fabs((double)mbe_low_band_dvsi_gain(hz) - dvsi_band_gain((double)hz)) < 2e-7);
+        assert(fabs((double)mbe_low_band_dvsi_phase(hz) - dvsi_band_phase((double)hz)) < 2e-7);
+    }
+    static const float sweep[] = {1.0f,   20.0f,  37.5f,  60.0f,  74.9f,   75.1f,   90.0f,   110.0f, 150.0f,
+                                  199.9f, 200.0f, 333.3f, 500.0f, 1000.0f, 2222.0f, 3999.0f, 4000.0f};
+    for (size_t i = 0; i < sizeof(sweep) / sizeof(sweep[0]); ++i) {
+        assert(fabs((double)mbe_low_band_dvsi_gain(sweep[i]) - dvsi_band_gain((double)sweep[i])) < 2e-7);
+        assert(fabs((double)mbe_low_band_dvsi_phase(sweep[i]) - dvsi_band_phase((double)sweep[i])) < 2e-7);
+    }
+    const float at_corner = mbe_low_band_dvsi_gain(75.0f), corner_phase = mbe_low_band_dvsi_phase(75.0f);
+    assert(fabs((double)at_corner - sqrt(0.5)) < 1e-7);
+    assert(fabs((double)corner_phase - (0.75 * M_PI)) < 1e-6);
+
+    /* No frequency: 0 for both, by the bits of +0. */
+    static const uint32_t none[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x00400000u, 0x007FFFFFu, 0x80000001u,
+                                    0x807FFFFFu, 0x80800000u, 0xC0A00000u, 0xFF7FFFFFu, 0xFF800000u, 0x7F800001u,
+                                    0x7FC00000u, 0x7FFFFFFFu, 0xFFC00000u, 0xFFFFFFFFu};
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); ++i) {
+        const float hz = low_band_float(none[i]);
+        assert(low_band_bits(mbe_low_band_dvsi_gain(hz)) == 0u);
+        assert(low_band_bits(mbe_low_band_dvsi_phase(hz)) == 0u);
+    }
+    /* +infinity: the limits far above the corner. */
+    const float infinite = low_band_float(0x7F800000u);
+    assert(low_band_bits(mbe_low_band_dvsi_gain(infinite)) == low_band_bits(1.0f));
+    assert(low_band_bits(mbe_low_band_dvsi_phase(infinite)) == 0u);
+    /* FLT_MIN: no gain (x^3 underflows), the phase at its limit toward DC. */
+    assert(low_band_bits(mbe_low_band_dvsi_gain(FLT_MIN)) == 0u);
+    assert(fabs((double)mbe_low_band_dvsi_phase(FLT_MIN) - (1.5 * M_PI)) < 1e-6);
+    /* Far above: the phase from its series, the gain 1. */
+    static const float far[] = {7.5e4f, 76799.0f, 76800.0f, 76801.0f, 1.0e5f, 1.0e8f, 1.0e15f, 1.0e30f, FLT_MAX};
+    for (size_t i = 0; i < sizeof(far) / sizeof(far[0]); ++i) {
+        const float phase = mbe_low_band_dvsi_phase(far[i]);
+        assert(phase > 0.0f && low_band_near(phase, dvsi_band_phase_far((double)far[i]), 2e-7));
+        assert(low_band_bits(mbe_low_band_dvsi_gain(far[i])) == low_band_bits(1.0f));
+    }
+    /* Above the corner it passes, as the second-order filter does. */
+    assert(fabs((double)mbe_low_band_dvsi_gain(1000.0f) - 1.0) < 1e-6);
+}
+
 /* Amplitude of the component at `hz` over a buffer of n samples. */
 static double
 component_amplitude(const float* x, int n, double hz) {
@@ -699,7 +838,7 @@ expect_codec_shelf(process_fn process, const char* data, float gain) {
     mbe_parms cur, prev, enhanced;
     float out[160];
     mbe_initMbeParms(&cur, &prev, &enhanced);
-    assert(process(out, NULL, data, &cur, &prev, &enhanced) >= 0);
+    expect_ok(process(out, NULL, data, &cur, &prev, &enhanced));
     mbe_parms model = prev;
     (void)mbe_spectralAmpEnhanceWithRm0(&model, gain);
     assert(model.L == enhanced.L);
@@ -936,14 +1075,14 @@ test_ambe2450_prba_reconstruction(void) {
         }
         mbe_parms cur, prev, dummy;
         mbe_initMbeParms(&cur, &prev, &dummy);
-        assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == 0);
+        expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), 0);
         /* A second frame against the first's committed, flat-free history would
          * mix in prediction; decode once more from a flat history instead. */
         mbe_initMbeParms(&cur, &prev, &dummy);
         for (int l = 0; l <= 56; ++l) {
             prev.log2Ml[l] = 0.0f;
         }
-        assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == 0);
+        expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), 0);
         double want[57], mean = 0.0;
         ambe2450_reference_shape(b, cur.L, want);
         for (int l = 1; l <= cur.L; ++l) {
@@ -974,11 +1113,538 @@ test_ambe2450_pitch_law(void) {
         mbe_initMbeParms(&cur, &prev, &dummy);
         set_bits_zero(ambe_d, 49);
         set_ambe2450_b0(ambe_d, b0);
-        assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == 0);
-        double f0 = pow(2.0, -4.322605 - (0.0220427 * b0));
-        assert(fabs(((double)cur.w0 / (2.0 * M_PI * f0)) - 1.0) < 2e-6);
+        expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), 0);
         assert(cur.L == (b0 == 17 ? 12 : annex_a_L[b0]));
     }
+}
+
+/* TIA-102.BABA eq 46's fundamental for P25 pitch code b0, as the decoder
+ * computes it (in float), and the harmonic and band counts it gives (eqs 47-48). */
+static float
+imbe_nominal_w0(int b0) {
+    /* Rounded to float, also under x87 excess precision. */
+    return mbe_round_to_float((float)(4 * M_PI) / (float)((float)b0 + 39.5));
+}
+
+/* Whether a lies within `ulps` units in the last place of float of b, a and
+ * b (as a float) both finite: an infinity or a NaN is within no ulps of
+ * anything (by the bit patterns, which fast-math cannot fold away); at FLT_MAX
+ * the ulp below it. */
+static int
+within_ulps(float a, double b, double ulps) {
+    const float near = (float)b;
+    uint32_t a_bits, b_bits;
+    memcpy(&a_bits, &a, sizeof(a_bits));
+    memcpy(&b_bits, &near, sizeof(b_bits));
+    if ((a_bits & 0x7FFFFFFFu) >= 0x7F800000u || (b_bits & 0x7FFFFFFFu) >= 0x7F800000u) {
+        return 0;
+    }
+    const float magnitude = fabsf(near);
+    const double ulp = ((b_bits & 0x7FFFFFFFu) == 0x7F7FFFFFu)
+                           ? (double)magnitude - (double)nextafterf(magnitude, 0.0f)
+                           : (double)nextafterf(magnitude, INFINITY) - (double)magnitude;
+    return fabs((double)a - b) <= ulps * ulp;
+}
+
+/* x rounded to double, also under x87 excess precision. */
+static double
+round_to_double(double x) {
+    volatile double rounded = x;
+    return rounded;
+}
+
+/* The pitch DVSI's P25 decoder plays for b0: eq 46's f0 = 4 / (2 b0 + 79)
+ * cycles per sample floored to a grid of 2^-19 cycle, as w0, formed in double
+ * from the integers and rounded to float once (as a double first, also under
+ * x87 excess precision: over the 208 codes the value lies at least 4.9e-11 of
+ * itself from a float's rounding edge, so the double's own rounding cannot
+ * move it). */
+static float
+imbe_grid_w0(int b0) {
+    const double steps = floor(2097152.0 / (double)((2 * b0) + 79));
+    return mbe_round_to_float((float)round_to_double(2.0 * M_PI * steps / 524288.0));
+}
+
+/* The harmonic count eqs 46 and 47 give each P25 pitch code 0..207, from the
+ * nominal pitch in float, as the decoder has always computed it: pinned here,
+ * so that the pitch on the grid cannot move it (nor K, nor the bit layout). */
+static const unsigned char k_imbe_L[208] = {
+    9,  9,  9,  9,  10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14,
+    14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20,
+    21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26,
+    26, 26, 27, 27, 27, 27, 28, 28, 28, 28, 29, 29, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32,
+    33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37, 37, 37, 37, 37, 38, 38,
+    38, 38, 39, 39, 39, 39, 40, 40, 40, 40, 41, 41, 41, 41, 42, 42, 42, 42, 43, 43, 43, 43, 44, 44, 44, 44,
+    45, 45, 45, 45, 46, 46, 46, 46, 47, 47, 47, 47, 48, 48, 48, 48, 49, 49, 49, 49, 49, 49, 49, 49, 50, 50,
+    50, 50, 51, 51, 51, 51, 52, 52, 52, 52, 53, 53, 53, 53, 54, 54, 54, 54, 55, 55, 55, 55, 56, 56, 56, 56,
+};
+
+/* Whether two floats have the same bit pattern. */
+static int
+same_float_bits(float a, float b) {
+    uint32_t x, y;
+    memcpy(&x, &a, sizeof(x));
+    memcpy(&y, &b, sizeof(y));
+    return x == y;
+}
+
+/* Whether the library is built with fast-math (CMake defines
+ * MBELIB_TEST_LIBRARY_FAST_MATH): it may then evaluate an expression otherwise
+ * than this test does. */
+#if defined(MBELIB_TEST_LIBRARY_FAST_MATH) || defined(__FAST_MATH__) || defined(_M_FP_FAST)
+#define LIBRARY_FAST_MATH 1
+#else
+#define LIBRARY_FAST_MATH 0
+#endif
+
+/* Whether two floats are the same, by their bit patterns, both finite
+ * (matching infinities or NaNs are no pitch). */
+static int
+pitch_matches(float stored, float want) {
+    uint32_t a, b;
+    memcpy(&a, &stored, sizeof(a));
+    memcpy(&b, &want, sizeof(b));
+    if ((a & 0x7FFFFFFFu) >= 0x7F800000u || (b & 0x7FFFFFFFu) >= 0x7F800000u) {
+        return 0; /* matching infinities or NaNs are no pitch */
+    }
+    return a == b;
+}
+
+/* Whether the pitch law's float may be rounded otherwise in the library than
+ * in this test (fast-math, x87 excess precision, or a natively tuned library
+ * whose target fuses multiply-adds: it contracts the law's argument, which
+ * this test, compiled for the default target, forms as written, and exp2f()
+ * of the two arguments differs by 4 ulps at b0 10 and 3 at 121 and 122). */
+#if LIBRARY_FAST_MATH || !defined(FLT_EVAL_METHOD) || (FLT_EVAL_METHOD != 0) || defined(MBELIB_TEST_LIBRARY_NATIVE_FMA)
+#define LAW_INEXACT 1
+#else
+#define LAW_INEXACT 0
+#endif
+
+/* Whether the build evaluates float in x87's 80 bits (FLT_EVAL_METHOD 2, no
+ * fused multiply-add): the library's pitch law (mbe_ambe2400_f0()) rounds its
+ * exponent and its result to float, so its nominal f0 is, by bits, this
+ * test's exp2f() of the exponent formed in the same 80 bits and rounded to a
+ * float, with fast-math too, where GCC inlines exp2f() as x87 code (the
+ * 32-bit Debug and Release builds and an x87 fast-math build, -m32
+ * -mfpmath=387 with fast-math, agree on every code). */
+#if defined(FLT_EVAL_METHOD) && (FLT_EVAL_METHOD == 2) && !defined(MBELIB_TEST_LIBRARY_NATIVE_FMA)
+#define LAW_X87 1
+#else
+#define LAW_X87 0
+#endif
+
+/*
+ * The fundamentals the rate-33 and D-STAR voice codes play (docs/dvsi-parity.md,
+ * "Rate 33: pitch", "D-STAR pitch"): whole numbers N of 2^-19 cycle per sample,
+ * this test's own copies of the two tables (D-STAR's 0 for a code with no
+ * measurement, which plays the law's pitch). The decoder stores 2 pi N / 2^19,
+ * formed in double and rounded to float once, compared by bit pattern.
+ */
+static const unsigned short k_r33_played[120] = {
+    26199, 25803, 25413, 25029, 24647, 24274, 23907, 23542, 23186, 22836, 22491, 22147, 21812, 21483, 21154,
+    20835, 20520, 20209, 19901, 19600, 19304, 19009, 18721, 18438, 18160, 17882, 17612, 17346, 17081, 16822,
+    16568, 16316, 16067, 15824, 15585, 15347, 15115, 14887, 14662, 14438, 14220, 14005, 13791, 13583, 13377,
+    13175, 12974, 12778, 12585, 12392, 12205, 12021, 11839, 11658, 11482, 11308, 11136, 10967, 10801, 10638,
+    10476, 10317, 10161, 10008, 9855,  9706,  9559,  9413,  9271,  9131,  8993,  8855,  8721,  8590,  8458,
+    8331,  8205,  8080,  7956,  7836,  7718,  7600,  7485,  7372,  7261,  7150,  7042,  6935,  6829,  6726,
+    6625,  6524,  6425,  6328,  6232,  6137,  6044,  5953,  5863,  5773,  5686,  5600,  5514,  5431,  5349,
+    5268,  5188,  5109,  5032,  4955,  4880,  4806,  4734,  4661,  4591,  4522,  4452,  4385,  4319,  4254};
+static const unsigned short k_dstar_played[124] = {
+    0,     0,     0,     0,     0,     0,     0,     0,     0,     0,     0,     0,     22856, 22519, 0,     0,
+    0,     0,     0,     20566, 0,     0,     0,     19362, 0,     0,     18502, 18231, 17954, 17688, 17421, 17159,
+    16902, 16648, 16404, 16155, 15910, 15675, 15437, 15210, 14979, 14758, 14535, 14315, 14104, 0,     13687, 13478,
+    13280, 13079, 12880, 12690, 12499, 12313, 12128, 11949, 11769, 11590, 11418, 11246, 11079, 10912, 10747, 10588,
+    10428, 10275, 10118, 9970,  9818,  9671,  9527,  9383,  9244,  9105,  8970,  8834,  8701,  8572,  8443,  8318,
+    8193,  8071,  7949,  7829,  7713,  7597,  7484,  7371,  7262,  7152,  7044,  6940,  6835,  6734,  6632,  6532,
+    6436,  6338,  6245,  6150,  6060,  5968,  5877,  5791,  5703,  5619,  5534,  5452,  5369,  5288,  5210,  5131,
+    5056,  4979,  4905,  4831,  4758,  4688,  4617,  4549,  4480,  0,     0,     4281};
+/* D-STAR's harmonic count of every voice code, as at the change's base (the
+ * law's, unchanged). */
+static const unsigned char k_dstar_L[124] = {
+    9,  9,  9,  9,  9,  9,  9,  9,  9,  10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12,
+    12, 13, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18,
+    18, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 23, 24, 24, 25, 25, 25, 26, 26, 27,
+    27, 27, 28, 28, 29, 29, 30, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 35, 36, 36, 37, 37, 38, 38, 39,
+    40, 40, 41, 41, 42, 43, 43, 44, 45, 45, 46, 47, 47, 48, 49, 50, 50, 51, 52, 53, 54, 54, 55, 56};
+
+/* 2 pi N / 2^19 in double, rounded to float once (volatile: also under x87). */
+static float
+played_w0(unsigned steps) {
+    volatile float w0 = (float)((2.0 * M_PI * (double)steps) / 524288.0);
+    return w0;
+}
+
+/* The series law that reproduces rate 33's table but at codes 78 and 116:
+ * N = floor(2^19 2^-(I+1) T5(u ln 2) + 0.5 + 0.12), u = 1 - r / 4096, with
+ * I 4096 + r = round(17705.62 + 90.2838 b0) and T5 the series of e^x cut after
+ * x^5, in double. A description found by scanning, not DVSI's arithmetic. */
+static int
+r33_series_steps(int b0) {
+    const double q = floor(17705.62 + (90.2838 * (double)b0) + 0.5);
+    const double octave = floor(q / 4096.0);
+    const double x = (1.0 - ((q - (4096.0 * octave)) / 4096.0)) * log(2.0);
+    double sum = 1.0, term = 1.0;
+    for (int k = 1; k <= 5; ++k) {
+        term *= x / (double)k;
+        sum += term;
+    }
+    return (int)floor((524288.0 * ldexp(sum, -(int)octave - 1)) + 0.5 + 0.12);
+}
+
+static uint64_t
+voicing_hash(uint64_t h, const mbe_parms* mp) {
+    for (int l = 0; l <= mp->L; ++l) {
+        h = (h ^ (uint64_t)(unsigned)mp->Vl[l]) * 1099511628211ull;
+    }
+    return (h ^ (uint64_t)(unsigned)mp->L) * 1099511628211ull;
+}
+
+/* The band grid of rows 18-31: 56 bands, w0 2.81f / 56.0f, the binary32 bit
+ * pattern 0x3D4D880B in every build (IEEE single-precision arithmetic's
+ * quotient; x87's extended arithmetic would round it to 0x3D4D880C). */
+#define R33_GRID_BANDS       56
+#define R33_GRID_W0_BITS     UINT32_C(0x3D4D880B)
+#define R33_GRID_W0_X87_BITS UINT32_C(0x3D4D880C)
+
+static float
+r33_w0_of_bits(uint32_t bits) {
+    float w0;
+    memcpy(&w0, &bits, sizeof(w0));
+    return w0;
+}
+
+static float
+r33_grid_w0(void) {
+    return r33_w0_of_bits(R33_GRID_W0_BITS);
+}
+
+/*
+ * Rate 33: every voice code at every V/UV row 0..17 stores its table pitch,
+ * every code's harmonic count is Annex A's (test_ambe2450_pitch_law()), and
+ * the decoded voicing of every harmonic of every code and row 0..17 is the one
+ * the code's nominal pitch gives, pinned by a hash of all of them as at the
+ * change's base (the hash of rows 0..17 alone, the same at 3976e58); rows
+ * 18..31 decode on the band grid, 56 bands at w0 2.81f / 56.0f (0x3D4D880B),
+ * every band unvoiced (test_ambe2450_grid_56_bands()). The series law gives
+ * every table entry but 78 and 116.
+ */
+static void
+test_ambe2450_played_pitches(void) {
+    uint64_t h = 1469598103934665603ull;
+    int agree = 0;
+    for (int b0 = 0; b0 < 120; ++b0) {
+        /* The nominal f0 the library's own code forms and hands the decoder
+         * (mbe_ambe2450_code_pitch()), against the law formed here: by bits
+         * where this test forms it as the library does (the 64-bit Debug
+         * builds; the x87 builds, LAW_X87, from the exponent rounded to a
+         * float), within 8 ulps elsewhere (LAW_INEXACT); and the played pitch
+         * the table's. In an x87 fast-math build the law handed on unrounded
+         * left 88 of the 120 codes' nominal f0 apart from the law's float. */
+        float nominal, stored;
+        mbe_ambe2450_code_pitch(b0, &nominal, &stored);
+        volatile float r33_law = exp2f(-4.322605f - (0.0220427f * (float)b0));
+        volatile float r33_exponent = -4.322605f - (0.0220427f * (float)b0);
+        volatile float r33_law_x87 = exp2f(r33_exponent);
+        assert(pitch_matches(stored, played_w0(k_r33_played[b0])));
+        assert(!LAW_X87 || same_float_bits(nominal, r33_law_x87));
+        assert(same_float_bits(nominal, r33_law) || (LAW_INEXACT && within_ulps(nominal, (double)r33_law, 8.0)));
+        (void)r33_law_x87;
+        const int law = r33_series_steps(b0);
+        agree += law == (int)k_r33_played[b0];
+        assert(law == (int)k_r33_played[b0] || (b0 == 78 && law == 7957) || (b0 == 116 && law == 4453));
+        for (int row = 0; row < 32; ++row) {
+            char ambe_d[49];
+            mbe_parms cur, prev, dummy;
+            mbe_initMbeParms(&cur, &prev, &dummy);
+            set_bits_zero(ambe_d, 49);
+            set_ambe2450_b0(ambe_d, b0);
+            ambe_d[4] = (char)((row >> 4) & 1);
+            ambe_d[5] = (char)((row >> 3) & 1);
+            ambe_d[6] = (char)((row >> 2) & 1);
+            ambe_d[7] = (char)((row >> 1) & 1);
+            ambe_d[35] = (char)(row & 1);
+            expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), 0);
+            if (row < 18) {
+                assert(pitch_matches(cur.w0, played_w0(k_r33_played[b0])));
+                h = voicing_hash(h, &cur);
+            } else {
+                /* The band grid of 56 bands, every band unvoiced. */
+                assert(cur.L == 56 && pitch_matches(cur.w0, r33_grid_w0()));
+                for (int l = 0; l <= cur.L; ++l) {
+                    assert(cur.Vl[l] == 0);
+                }
+            }
+        }
+    }
+    assert(agree == 118);
+    (void)agree;
+    assert(h == UINT64_C(0xE50151BAF16B59F7));
+}
+
+/*
+ * D-STAR: every voice code stores its table pitch, or, for a code with no
+ * entry, the law's f0 2 pi as before (by bit pattern against the law's float
+ * formed here); every code's harmonic count is the base's; the decoded
+ * voicing of every harmonic at every b1 is the nominal pitch's, pinned by a
+ * hash as at the base; and the pulsed state's code lookup finds every reserved
+ * code (b0 64..119) at its stored pitch and no code at any other code's pitch
+ * or at either neighbouring float of a reserved one.
+ */
+static void
+test_dstar_played_pitches(void) {
+    uint64_t h = 1469598103934665603ull;
+    for (int b0 = 0; b0 < 124; ++b0) {
+        float pitch = 0.0f;
+        for (int b1 = 0; b1 < 16; ++b1) {
+            char ambe_d[49] = {0};
+            mbe_parms cur, prev, dummy;
+            mbe_initMbeParms(&cur, &prev, &dummy);
+            for (int i = 0; i < 6; ++i) {
+                ambe_d[i] = (char)((b0 >> (6 - i)) & 1);
+            }
+            ambe_d[48] = (char)(b0 & 1);
+            ambe_d[38] = (char)((b1 >> 3) & 1);
+            ambe_d[39] = (char)((b1 >> 2) & 1);
+            ambe_d[40] = (char)((b1 >> 1) & 1);
+            ambe_d[41] = (char)(b1 & 1);
+            expect_status(mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev), 0);
+            assert(cur.L == k_dstar_L[b0]);
+            pitch = cur.w0;
+            h = voicing_hash(h, &cur);
+        }
+        volatile float law = exp2f(-4.24738f - (0.0217705f * ((float)b0 + 0.5f)));
+        volatile float law_exponent = -4.24738f - (0.0217705f * ((float)b0 + 0.5f));
+        volatile float law_x87 = exp2f(law_exponent);
+        volatile float law_w0 = law * (float)2 * M_PI;
+        /* A table pitch by bits in every build. A class D pitch (no table
+         * entry) by bits, in every build, as the library's own nominal f0
+         * (mbe_ambe2400_code_pitch()) times 2 pi, formed as the decoder forms
+         * it; and that nominal f0 the law's by bits where this test can form
+         * the law as the library does (the 64-bit Debug builds: dev-debug,
+         * asan-ubsan-debug, notones-debug, simd-debug, v3-debug), within 8
+         * ulps where it cannot (LAW_INEXACT: the fast-math builds evaluate
+         * the law's exp2f otherwise, GCC's dev-release by 3 ulps at b0 10 and
+         * 5 at b0 121 and 122; the 32-bit builds' excess precision; a natively
+         * tuned Release library on a host that fuses multiply-adds, which
+         * contracts the law's argument where this test does not, 4 ulps at b0
+         * 10 and 3 at 121 and 122, with glibc and musl alike). What the
+         * tolerance cannot catch there is a change of the law's own value by
+         * under 8 ulps; a class D pitch that departs from the nominal f0 fails
+         * in every build. In the x87 builds (LAW_X87) every code's nominal f0
+         * is the law's by bits, formed from a float exponent, which an x87
+         * fast-math library left unrounded at 87 codes before it rounded the
+         * exponent; that build also formed the class D pitch from the law's
+         * unrounded 80-bit result, 1 ulp off the stored f0's 2 pi at b0 6, 9,
+         * 11, 16, 17, 21, 22, 25, 45, 121 and 122, which the exact comparison
+         * below catches. */
+        float nominal, stored;
+        mbe_ambe2400_code_pitch(b0, &nominal, &stored);
+        assert(same_float_bits(stored, pitch));
+        assert(!LAW_X87 || same_float_bits(nominal, law_x87));
+        if (k_dstar_played[b0] != 0) {
+            assert(pitch_matches(pitch, played_w0(k_dstar_played[b0])));
+        } else {
+            volatile float from_nominal = (float)((double)(nominal * 2.0f) * M_PI);
+            assert(same_float_bits(pitch, from_nominal));
+            assert(same_float_bits(nominal, law) || (LAW_INEXACT && within_ulps(nominal, (double)law, 8.0)));
+            (void)from_nominal;
+        }
+        (void)law_w0;
+        (void)law_x87;
+        const int reserved = (b0 >= 64 && b0 < 120) ? b0 - 64 : -1;
+        const int code = mbe_ambe2400_pulsed_code(pitch);
+        const int code_below = mbe_ambe2400_pulsed_code(nextafterf(pitch, 0.0f));
+        const int code_above = mbe_ambe2400_pulsed_code(nextafterf(pitch, 1.0f));
+        assert(code == reserved && code_below == -1 && code_above == -1);
+        (void)code;
+        (void)code_below;
+        (void)code_above;
+    }
+    assert(h == UINT64_C(0xA8A85AC377D64763));
+}
+
+/* Whether this test can expect the encoders' bits as an x86-64 IEEE build
+ * gives them: no fast-math, no excess precision, no fused multiply-adds an
+ * optimizer may form (Debug builds compile with -ffp-contract=off), and a C
+ * library whose math functions gave these bits: the input and the encoders
+ * run through pow(), sin(), cos(), log2f() and exp2f(), and the hashes were
+ * measured with glibc (2.39, 2.44) and musl (Alpine 3.24) on Linux; MSVC's and
+ * Apple's libm were not. */
+#if !LIBRARY_FAST_MATH && defined(FLT_EVAL_METHOD) && (FLT_EVAL_METHOD == 0)                                           \
+    && (!defined(__FP_FAST_FMA) || !defined(__OPTIMIZE__)) && (defined(__x86_64__) || defined(_M_X64))                 \
+    && defined(__linux__)
+#define ENCODER_BITS_EXACT 1
+#else
+#define ENCODER_BITS_EXACT 0
+#endif
+
+/* One frame of the pinned encoder input. Frames 0..2999: a harmonic glide
+ * (70 to 300 Hz and back, 8 to 24 harmonics falling 3 dB each) with noise,
+ * every fourth group of 25 frames noise alone. Frames 3000..10999: mixed
+ * frames, strong harmonics of a slow 90 to 250 Hz glide up to a cut that moves
+ * between 600 and 3000 Hz, over a high-passed noise whose level and colour
+ * change every frame, so that many bands lie unvoiced next to voiced ones
+ * (rate 33's encoder with its unvoiced offset read 4e-5 above the nominal
+ * pitch first changes its bits in these frames, between frame 9,000 and
+ * 10,000). */
+struct pinned_input {
+    uint32_t seed;
+    double phase, lp;
+};
+
+static void
+pinned_frame(struct pinned_input* in, int f, float x[160]) {
+    if (f < 3000) {
+        const double hz = 70.0 + (230.0 * fabs((double)(f % 140) - 70.0) / 70.0);
+        const int harmonics = 8 + (f % 17);
+        for (int n = 0; n < 160; ++n) {
+            in->phase += 2.0 * M_PI * hz / 8000.0;
+            double v = 0.0;
+            for (int k = 1; k <= harmonics && ((f / 25) % 4) != 3; ++k) {
+                v += 2000.0 * pow(10.0, -0.15 * (double)(k - 1)) * cos((double)k * in->phase);
+            }
+            in->seed = (in->seed * 1103515245u) + 12345u;
+            v += ((f % 7) == 3 ? 900.0 : 300.0) * ((double)((in->seed >> 16) & 0x7FFFu) / 16384.0 - 1.0);
+            x[n] = (float)v;
+        }
+        return;
+    }
+    const int g = f - 3000;
+    const double hz = 90.0 + 160.0 * (0.5 + 0.5 * sin(0.013 * g));
+    in->seed = (in->seed * 1103515245u) + 12345u;
+    const double level = 200.0 + 3000.0 * (double)((in->seed >> 16) & 0xFFu) / 255.0;
+    const double tilt = 0.2 + 0.75 * (double)((in->seed >> 8) & 0xFFu) / 255.0;
+    const double cut = 600.0 + 2400.0 * (0.5 + 0.5 * sin(0.0071 * g + 1.0));
+    const int top = (int)(cut / hz);
+    for (int n = 0; n < 160; ++n) {
+        in->phase += 2.0 * M_PI * hz / 8000.0;
+        double v = 0.0;
+        for (int k = 1; k <= top; ++k) {
+            v += 2500.0 * pow(10.0, -0.06 * (double)(k - 1)) * cos((double)k * in->phase);
+        }
+        in->seed = (in->seed * 1103515245u) + 12345u;
+        const double w = ((double)((in->seed >> 16) & 0x7FFFu) / 16384.0 - 1.0);
+        const double hp = w - in->lp;
+        in->lp = tilt * in->lp + (1.0 - tilt) * w;
+        x[n] = (float)(v + level * hp);
+    }
+}
+
+/* The bits the encoder emits for the pinned input (pinned_frame(), 11,000
+ * frames) from the encoder's reset state, FNV-1a over each frame's 49 bits and
+ * status, each call asserted to succeed and to write 0s and 1s before its bits
+ * are read. Pinned at the change set that tabulates the AMBE decoders' played
+ * fundamentals, whose tables are the decoders' alone: the encoder's analysis,
+ * pitch decision and bits read the code's nominal pitch (the law), so the hash
+ * must not move: the branch below this change set (ea9cc05, with the AMBE
+ * block lengths at 20 harmonics, which change the encoders' bits from
+ * e345239's 0x47B8E63951440F30 and 0xD399149D6354E93B, and D-STAR's gain
+ * levels at odd indices, which change D-STAR's from 7c6a506's
+ * 0x5B8ACE73AFA58A9D) gives the same two hashes. */
+static uint64_t
+pinned_bits_hash(int (*encode)(void*, const float*, char*, mbe_parms*, mbe_parms*), void* enc) {
+    mbe_parms cur, prev, enhanced;
+    mbe_initMbeParms(&cur, &prev, &enhanced);
+    uint64_t h = 1469598103934665603ull;
+    struct pinned_input in = {0x2468ACE1u, 0.0, 0.0};
+    for (int f = 0; f < 11000; ++f) {
+        float x[160];
+        char bits[49];
+        pinned_frame(&in, f, x);
+        memset(bits, 0x5A, sizeof(bits));
+        const int rc = encode(enc, x, bits, &cur, &prev);
+        /* Every frame of the input is valid, so every call succeeds, in every
+         * configuration (an error may leave the bits unwritten: they are read
+         * only after the status says they were written), and each bit is 0 or 1. */
+        assert(rc == 0);
+        for (int i = 0; i < 49; ++i) {
+            assert(bits[i] == 0 || bits[i] == 1);
+            h = (h ^ (uint64_t)(unsigned char)bits[i]) * 1099511628211ull;
+        }
+        h = (h ^ (uint64_t)(unsigned)rc) * 1099511628211ull;
+        prev = cur;
+    }
+    return h;
+}
+
+static int
+encode_ambe2400(void* enc, const float* x, char* bits, mbe_parms* cur, mbe_parms* prev) {
+    return mbe_encodeAmbe2400Parms((mbe_ambe2400_encoder*)enc, x, bits, cur, prev);
+}
+
+static int
+encode_ambe2450(void* enc, const float* x, char* bits, mbe_parms* cur, mbe_parms* prev) {
+    return mbe_encodeAmbe2450Parms((mbe_ambe2450_encoder*)enc, x, bits, cur, prev);
+}
+
+/* The D-STAR and rate-33 encoders' bits on the input above, pinned where the
+ * build gives an x86-64 IEEE build's arithmetic (ENCODER_BITS_EXACT): the
+ * played fundamentals' tables must not reach the encoders' bits. */
+static void
+test_encoder_bits_pinned(void) {
+    mbe_ambe2400_encoder* dstar = mbe_ambe2400EncoderAlloc();
+    mbe_ambe2450_encoder* r33 = mbe_ambe2450EncoderAlloc();
+    assert(dstar != NULL && r33 != NULL);
+    const uint64_t a = pinned_bits_hash(encode_ambe2400, dstar);
+    const uint64_t b = pinned_bits_hash(encode_ambe2450, r33);
+    assert(!ENCODER_BITS_EXACT || (a == UINT64_C(0xC11CD1AF0DDCCD79) && b == UINT64_C(0xE49947694B92E9A0)));
+    (void)a;
+    (void)b;
+    mbe_ambe2400EncoderFree(dstar);
+    mbe_ambe2450EncoderFree(r33);
+}
+
+/* P25 plays every pitch code at DVSI's pitch, eq 46 on the 2^-19 grid, while
+ * L and K (and so the bit layout) stay the nominal pitch's; ProVoice, through
+ * the same data path, keeps the nominal pitch. Bit for bit in every build: the
+ * grid value lies far from a float's rounding edge (imbe_grid_w0()), and the
+ * nominal pitch is the float quotient the decoder has always formed. The grid
+ * of 2^-18 or 2^-20, rounding in place of the floor, or any factor on top of
+ * the grid (the half-octave law it replaces moved the pitch by up to 7.06e-4)
+ * changes the stored pitch at some code. */
+static void
+test_imbe_pitch_law(void) {
+    double deficit = 0.0;
+    for (int b0 = 0; b0 <= 207; ++b0) {
+        char imbe_d[88];
+        mbe_parms cur, prev, enh;
+        mbe_initMbeParms(&cur, &prev, &enh);
+        set_bits_zero(imbe_d, 88);
+        set_imbe7200_b0(imbe_d, b0);
+        const int rc = mbe_decodeImbe4400Parms(imbe_d, &cur, &prev);
+        assert(rc == 0);
+        (void)rc;
+        const float nominal = imbe_nominal_w0(b0);
+        const int L = (int)(0.9254 * (int)((M_PI / nominal) + 0.25));
+        const int K = (L < 37) ? ((L + 2) / 3) : 12;
+        const float want = imbe_grid_w0(b0);
+        assert(pitch_matches(cur.w0, want));
+        assert(L == (int)k_imbe_L[b0]);
+        assert(cur.L == L && cur.K == K);
+        /* On the grid at or below eq 46's, less than one step (2^-19 cycle) below it. */
+        const double f0 = (double)cur.w0 / (2.0 * M_PI);
+        const double nominal_f0 = 4.0 / (double)((2 * b0) + 79);
+        assert(f0 <= nominal_f0 * (1.0 + 1.0e-7) && f0 > nominal_f0 - (1.0 / 524288.0));
+        deficit = fmax(deficit, 1.0 - (f0 / nominal_f0));
+
+        /* The data path: P25 stores the same pitch, ProVoice the nominal one. */
+        for (int provoice = 0; provoice < 2; ++provoice) {
+            float out[160];
+            mbe_process_result result;
+            mbe_parms pcur, pprev, penh;
+            mbe_initMbeParms(&pcur, &pprev, &penh);
+            mbe_initProcessResult(&result);
+            result.flags = provoice ? MBE_PROCESS_FLAG_PROVOICE : 0u;
+            const int processed = mbe_processImbe4400Dataf(out, &result, imbe_d, &pcur, &pprev, &penh);
+            assert(processed >= 0 && (result.flags & MBE_PROCESS_FLAG_REPEAT) == 0u);
+            (void)processed;
+            assert(pitch_matches(pprev.w0, provoice ? nominal : want));
+            assert(pprev.L == L && pprev.K == K);
+        }
+    }
+    /* The grid's largest relative deficit over the codes: 2.26e-4 (b0 201). */
+    assert(deficit > 2.2e-4 && deficit < 2.3e-4);
 }
 
 /* D-STAR's gain is absolute, as DVSI's AMBE-3000 decodes it: gamma =
@@ -1002,7 +1668,7 @@ test_ambe2400_absolute_gain(void) {
             mbe_parms cur, prev, dummy;
             mbe_initMbeParms(&cur, &prev, &dummy);
             prev.gamma = history ? 10.6f : -2.0f;
-            assert(mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev) == 0);
+            expect_status(mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev), 0);
             assert(approx_equal(cur.gamma, (2.0f * AmbePlusDg[b2]) - 0.09f, 1e-5f));
         }
     }
@@ -1020,7 +1686,7 @@ test_ambe2450_differential_gain(void) {
             mbe_parms cur, prev, dummy;
             mbe_initMbeParms(&cur, &prev, &dummy);
             prev.gamma = prior[h];
-            assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == 0);
+            expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), 0);
             assert(approx_equal(cur.gamma, AmbeDg[b2] + (0.5f * prior[h]), 1e-5f));
         }
     }
@@ -1036,7 +1702,7 @@ dstar_frame_with_errors(const char ambe_d[49], int errors, int soft, mbe_parms* 
     if (soft) {
         result.flags |= MBE_PROCESS_FLAG_SOFT_INPUT;
     }
-    assert(mbe_processAmbe2400Dataf(out, &result, ambe_d, cur, prev, enh) >= 0);
+    expect_ok(mbe_processAmbe2400Dataf(out, &result, ambe_d, cur, prev, enh));
     return result.flags;
 }
 
@@ -1210,8 +1876,9 @@ same_frame_bits(const float a[160], const float b[160]) {
 }
 
 /* Rate-33 voicing as DVSI's decoders render it: each voiced 500 Hz column
- * reaches 250 Hz into an unvoiced column below it, row 17 voices column 0, and
- * b1 15 marks a late onset. */
+ * reaches 250 Hz into an unvoiced column below it; row 17's own voicing is
+ * Annex B's, all unvoiced; and rows 13, 15 and 17 carry the marks that give
+ * their first half its voicing (columns 0-1, none, column 0). */
 static void
 test_ambe2450_vuv_rendering(void) {
     /* Row 7 leaves column 5 (2500-3000 Hz) unvoiced and voices column 6. */
@@ -1221,9 +1888,7 @@ test_ambe2450_vuv_rendering(void) {
     assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[7], 27, f0) == 0); /* 2727 Hz */
     assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[7], 28, f0) == 1); /* 2828 Hz: within 250 Hz of column 6 */
     assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[16], 1, f0) == 0);
-    assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[17], 4, f0) == 1); /* 404 Hz, column 0 */
-    assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[17], 5, f0) == 0); /* 505 Hz */
-    for (int row = 18; row < 32; ++row) {
+    for (int row = 17; row < 32; ++row) {
         for (int l = 1; l <= 56; ++l) {
             assert(mbe_ambe2450_harmonic_voiced(AmbeVuv[row], l, 0.012f) == 0);
         }
@@ -1235,13 +1900,333 @@ test_ambe2450_vuv_rendering(void) {
         mbe_parms cur, prev, enhanced;
         mbe_initMbeParms(&cur, &prev, &enhanced);
         mbe_ambe2450_pack(b, ambe_d);
-        assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == MBE_AMBE2450_FRAME_VOICE);
+        expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), MBE_AMBE2450_FRAME_VOICE);
         assert(mbe_voicing_onset_delay(&cur) == ((b1 == MBE_AMBE2450_VUV_LATE_ONSET) ? MBE_VOICING_ONSET_LATE : 0));
+        enum mbe_frame_mark mark = MBE_FRAME_MARK_NONE;
+        if (b1 == 13) {
+            mark = MBE_FRAME_MARK_MID_COLUMNS_0_1;
+        } else if (b1 == 15) {
+            mark = MBE_FRAME_MARK_LATE_ONSET;
+        } else if (b1 == 17) {
+            mark = MBE_FRAME_MARK_MID_COLUMN_0;
+        }
+        assert(mbe_frame_mark(&cur) == mark);
         int voiced = 0;
         for (int l = 1; l <= cur.L; ++l) {
             voiced += cur.Vl[l];
         }
-        assert((voiced > 0) == (b1 <= 15 || b1 == 17));
+        assert((voiced > 0) == (b1 <= 15));
+        if (b1 == 17) {
+            /* Every band unvoiced, its amplitude at the unvoiced scale. */
+            const double unvoiced = 0.2046 / sqrt((double)cur.w0);
+            for (int l = 1; l <= cur.L; ++l) {
+                const double want = unvoiced * exp2((double)cur.log2Ml[l]);
+                assert(fabs((double)cur.Ml[l] / want - 1.0) < 1e-5);
+            }
+        }
+    }
+}
+
+/* Decode rate-33 quantizer values b0..b8 from a fresh state; returns the frame type. */
+static int
+ambe2450_decode_fresh(const int b[9], mbe_parms* cur, mbe_parms* prev) {
+    char ambe_d[49];
+    mbe_parms enhanced;
+    mbe_initMbeParms(cur, prev, &enhanced);
+    mbe_ambe2450_pack(b, ambe_d);
+    return mbe_decodeAmbe2450Parms(ambe_d, cur, prev);
+}
+
+static int
+relative_close(double a, double b, double tol) {
+    return fabs(a - b) <= tol * fabs(b);
+}
+
+/* V/UV rows 18-31 play, as on DVSI's decoder, on a band grid of 56 bands
+ * spanning 3.58 kHz, w0 2.81f / 56.0f (0x3D4D880B), whatever the pitch
+ * code, every band unvoiced, the unvoiced factor 0.2046 / sqrt(w0) taken from
+ * that w0. The pitch code does not enter their magnitudes: every row 18..31 at
+ * every code listed decodes the same log2Ml and Ml, bit for bit, from a fresh
+ * state (the decode at b0 0, row 18). Rows 0-17 keep the code's played pitch,
+ * harmonic count and log2 magnitudes, as row 16 decodes them, band for band
+ * (test_ambe2450_played_pitches()).
+ * (Before the 56-band grid, rows 18-31 took the code's harmonic count and
+ * decoded row 16's log2Ml.) */
+static void
+test_ambe2450_unvoiced_row_grid(void) {
+    static const int b0s[] = {0, 17, 40, 60, 100, 119};
+    mbe_parms grid_ref, grid_prev;
+    {
+        const int b[9] = {0, 18, 20, 100, 30, 10, 5, 5, 3};
+        const int type = ambe2450_decode_fresh(b, &grid_ref, &grid_prev);
+        assert(type == MBE_AMBE2450_FRAME_VOICE);
+        (void)type;
+    }
+    assert(grid_ref.L == 56 && float_bits_equal(grid_ref.w0, r33_grid_w0()));
+    for (size_t i = 0; i < sizeof(b0s) / sizeof(b0s[0]); ++i) {
+        const int b0 = b0s[i];
+        const double coded_w0 = 2.0 * M_PI * (double)k_r33_played[b0] / 524288.0;
+        int b[9] = {b0, 16, 20, 100, 30, 10, 5, 5, 3};
+        mbe_parms row16, prev16;
+        const int row16_type = ambe2450_decode_fresh(b, &row16, &prev16);
+        assert(row16_type == MBE_AMBE2450_FRAME_VOICE);
+        (void)row16_type;
+        assert(row16.L == mbe_ambe2450_harmonic_count(b0));
+        for (int b1 = 0; b1 < 32; ++b1) {
+            mbe_parms cur, prev;
+            b[1] = b1;
+            const int type = ambe2450_decode_fresh(b, &cur, &prev);
+            assert(type == MBE_AMBE2450_FRAME_VOICE);
+            (void)type;
+            if (b1 < 18) {
+                /* The played pitch, bit for bit as row 16 decodes it, and row
+                 * 16's log2 magnitudes band for band. */
+                assert(cur.L == row16.L);
+                assert(float_bits_equal(cur.w0, row16.w0));
+                assert(relative_close((double)cur.w0, coded_w0, 2e-6));
+                for (int l = 1; l <= cur.L; ++l) {
+                    assert(float_bits_equal(cur.log2Ml[l], row16.log2Ml[l]));
+                }
+                continue;
+            }
+            assert(cur.L == 56 && float_bits_equal(cur.w0, grid_ref.w0));
+            for (int l = 1; l <= cur.L; ++l) {
+                assert(cur.Vl[l] == 0);
+                assert(float_bits_equal(cur.log2Ml[l], grid_ref.log2Ml[l]));
+                assert(float_bits_equal(cur.Ml[l], grid_ref.Ml[l]));
+                const double want = (0.2046 / sqrt((double)cur.w0)) * exp2((double)cur.log2Ml[l]);
+                assert(relative_close((double)cur.Ml[l], want, 1e-5));
+            }
+        }
+    }
+}
+
+/* The frame after a row-18-31 frame predicts from the 56-band history the
+ * grid frame left, whatever its row and pitch code: after rows 18 to 31 at
+ * b0 40 and at b0 100 (the same other bits) the next frame decodes the same
+ * model, bit for bit, and after the same bits at row 16 (a history of the
+ * code's own 22 or 45 bands) another one. The prediction itself is checked
+ * against the test's own in test_ambe2450_grid_56_bands(). (Before the 56-band
+ * grid the frame after decoded as after row 16.) */
+static void
+test_ambe2450_grid_prediction(void) {
+    static const int next[9] = {60, 3, 18, 200, 90, 17, 11, 3, 6};
+    mbe_parms reference;
+    int have_reference = 0;
+    /* Set before the first grid frame fills it, so that no compiler sees a
+     * read of an unset model (GCC 9's -Wmaybe-uninitialized, MSVC's C4701). */
+    memset(&reference, 0, sizeof(reference));
+    for (int b0 = 40; b0 <= 100; b0 += 60) {
+        for (int k = 18; k <= 32; ++k) {
+            const int b1 = (k == 32) ? 16 : k; /* row 16 last */
+            const int first[9] = {b0, b1, 25, 150, 70, 12, 9, 4, 1};
+            mbe_parms after, prev;
+            char ambe_d[49];
+            const int first_type = ambe2450_decode_fresh(first, &after, &prev);
+            assert(first_type == MBE_AMBE2450_FRAME_VOICE);
+            (void)first_type;
+            mbe_moveMbeParms(&after, &prev);
+            mbe_ambe2450_pack(next, ambe_d);
+            const int next_type = mbe_decodeAmbe2450Parms(ambe_d, &after, &prev);
+            assert(next_type == MBE_AMBE2450_FRAME_VOICE);
+            (void)next_type;
+            if (b1 == 16) {
+                assert(have_reference);
+                int same = 1;
+                for (int l = 1; l <= after.L; ++l) {
+                    same &= float_bits_equal(after.log2Ml[l], reference.log2Ml[l]);
+                }
+                assert(after.L == reference.L && !same);
+                continue;
+            }
+            if (!have_reference) {
+                reference = after;
+                have_reference = 1;
+                continue;
+            }
+            assert(after.L == reference.L);
+            assert(float_bits_equal(after.w0, reference.w0));
+            assert(float_bits_equal(after.gamma, reference.gamma));
+            for (int l = 1; l <= after.L; ++l) {
+                assert(float_bits_equal(after.log2Ml[l], reference.log2Ml[l]));
+                assert(float_bits_equal(after.Ml[l], reference.Ml[l]));
+                assert(after.Vl[l] == reference.Vl[l]);
+            }
+        }
+    }
+}
+
+/* The prediction the next frame takes from a history of 56 bands (eq 43-45
+ * of TIA-102.BABA-1 4.4: the history read at l 56 / L, linear between its two
+ * neighbours, element 0 taken as element 1 and the top tap held at 56, less
+ * the mean over the L positions), times 0.65, in double. */
+static void
+r33_grid_prediction(const float history[57], int L, double out[57]) {
+    double sum = 0.0;
+    for (int l = 1; l <= L; ++l) {
+        const double k = (double)l * (double)R33_GRID_BANDS / (double)L;
+        int lo = (int)floor(k);
+        const double t = k - (double)lo;
+        const int hi = (lo + 1 > R33_GRID_BANDS) ? R33_GRID_BANDS : lo + 1;
+        const double a = (double)history[(lo < 1) ? 1 : lo];
+        const double b = (double)history[hi];
+        out[l] = ((1.0 - t) * a) + (t * b);
+        sum += out[l];
+    }
+    for (int l = 1; l <= L; ++l) {
+        out[l] = 0.65 * (out[l] - (sum / (double)L));
+    }
+}
+
+/*
+ * Rows 18-31 decode their magnitudes on 56 bands whatever the pitch code
+ * (docs/dvsi-parity.md, "Rate 33: V/UV vectors"): at b0 0, 20, 60 and 119 and
+ * every row 18..31, L is 56 and w0 2.81f / 56.0f, 0x3D4D880B by bits in every
+ * build (and the IEEE quotient where float arithmetic is binary32), every
+ * band unvoiced at that w0's unvoiced factor; the model is the grid model
+ * mbe_ambe2450_pulsed_row_model() accepts for every pitch code 0..119 (and for
+ * none outside, -1 and 120), which refuses 55 bands at the same pitch and a
+ * grid model an earlier release saved with the code's own harmonic count (at
+ * b0 119, whose own count is 56, accepted with the pitch IEEE builds stored,
+ * 0x3D4D880B, and refused with the one x87 builds stored, 0x3D4D880C). The next frame (a voice frame of row 3 at b0 60, or a
+ * grid frame) reads the 56-band history: its log2 magnitudes, decoded once on
+ * that history and once on the same history with every log2 magnitude 0,
+ * differ by the prediction the test computes from the 56 decoded bands.
+ */
+static void
+test_ambe2450_grid_56_bands(void) {
+    static const int b0s[] = {0, 20, 60, 119};
+    const float grid_w0 = r33_grid_w0();
+#if FLT_EVAL_METHOD == 0
+    {
+        const volatile float span = 2.81f, bands = 56.0f;
+        const float quotient = span / bands;
+        assert(float_bits_equal(quotient, grid_w0));
+    }
+#endif
+    for (size_t i = 0; i < sizeof(b0s) / sizeof(b0s[0]); ++i) {
+        for (int row = 18; row < 32; ++row) {
+            const int b[9] = {b0s[i], row, 20, 100, 30, 10, 5, 5, 3};
+            mbe_parms cur, prev;
+            const int type = ambe2450_decode_fresh(b, &cur, &prev);
+            assert(type == MBE_AMBE2450_FRAME_VOICE);
+            (void)type;
+            assert(cur.L == R33_GRID_BANDS && float_bits_equal(cur.w0, grid_w0));
+            for (int l = 1; l <= cur.L; ++l) {
+                assert(cur.Vl[l] == 0);
+                const double want = (0.2046 / sqrt((double)grid_w0)) * exp2((double)cur.log2Ml[l]);
+                assert(relative_close((double)cur.Ml[l], want, 1e-5));
+            }
+            assert(mbe_ambe2450_pulsed_row_model(cur.w0, cur.L, b0s[i]));
+            for (int other = 0; other < 120; ++other) {
+                assert(mbe_ambe2450_pulsed_row_model(cur.w0, cur.L, other));
+            }
+            /* No code outside 0..119 has a grid model. */
+            assert(!mbe_ambe2450_pulsed_row_model(cur.w0, cur.L, -1));
+            assert(!mbe_ambe2450_pulsed_row_model(cur.w0, cur.L, 120));
+            assert(!mbe_ambe2450_pulsed_row_model(cur.w0, R33_GRID_BANDS - 1, b0s[i]));
+            /* A grid model an earlier release saved: the code's own count and
+             * that grid's pitch, 2.81 / L. Under 56 bands it is no grid
+             * model; at 56 (codes 118 and 119) the pitch IEEE builds stored,
+             * 0x3D4D880B, is and the one x87 builds with standard excess
+             * precision stored, 0x3D4D880C, is not. */
+            const int own_L = mbe_ambe2450_harmonic_count(b0s[i]);
+            if (own_L == 56) {
+                assert(mbe_ambe2450_pulsed_row_model(r33_w0_of_bits(R33_GRID_W0_BITS), own_L, b0s[i]));
+                assert(!mbe_ambe2450_pulsed_row_model(r33_w0_of_bits(R33_GRID_W0_X87_BITS), own_L, b0s[i]));
+            } else {
+                const volatile double old_span = 2.81;
+                const float old_w0 = (float)(old_span / (double)own_L);
+                assert(!mbe_ambe2450_pulsed_row_model(old_w0, own_L, b0s[i]));
+            }
+            if (row != 18 && row != 24) {
+                continue;
+            }
+            for (int next_kind = 0; next_kind < 2; ++next_kind) {
+                const int next[9] = {60, next_kind ? 27 : 3, 18, 200, 90, 17, 11, 3, 6};
+                char ambe_d[49];
+                mbe_parms history = cur, zero = cur, a, c, pa, pc;
+                mbe_initMbeParms(&a, &pa, &c);
+                c = a;
+                pa = history;
+                for (int l = 0; l <= 56; ++l) {
+                    zero.log2Ml[l] = 0.0f;
+                }
+                pc = zero;
+                mbe_ambe2450_pack(next, ambe_d);
+                const int a_type = mbe_decodeAmbe2450Parms(ambe_d, &a, &pa);
+                const int c_type = mbe_decodeAmbe2450Parms(ambe_d, &c, &pc);
+                assert(a_type == MBE_AMBE2450_FRAME_VOICE && c_type == MBE_AMBE2450_FRAME_VOICE);
+                (void)a_type;
+                (void)c_type;
+                assert(a.L == c.L && a.L == (next_kind ? R33_GRID_BANDS : mbe_ambe2450_harmonic_count(60)));
+                double want[57];
+                r33_grid_prediction(history.log2Ml, a.L, want);
+                for (int l = 1; l <= a.L; ++l) {
+                    const double got = (double)a.log2Ml[l] - (double)c.log2Ml[l];
+                    assert(fabs(got - want[l]) < 1e-4);
+                }
+            }
+        }
+    }
+}
+
+/* Two decoded models alike where the parameter decoder writes the model:
+ * L, w0, gamma, the mark or word in PHIl[0], and Vl, log2Ml and Ml over
+ * 1..L, floats by bits. */
+static int
+decoded_alike(const mbe_parms* a, const mbe_parms* b) {
+    if (a->L != b->L || !float_bits_equal(a->w0, b->w0) || !float_bits_equal(a->gamma, b->gamma)
+        || !float_bits_equal(a->PHIl[0], b->PHIl[0])) {
+        return 0;
+    }
+    for (int l = 1; l <= a->L && l <= 56; ++l) {
+        if (a->Vl[l] != b->Vl[l] || !float_bits_equal(a->log2Ml[l], b->log2Ml[l])
+            || !float_bits_equal(a->Ml[l], b->Ml[l])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * mbe_decodeAmbe2450Parms() with one state object as both models (cur_mp ==
+ * prev_mp) decodes as with two: the prediction reads the history as it came
+ * in, its harmonic count and log2 magnitudes, not the frame being written over
+ * it. From a history decoded from a first frame, a second frame decoded in
+ * place and decoded into a separate copy (both starting from that history)
+ * give the same model by bits (and element 0 of log2Ml and Ml the edge value
+ * the separate history holds), for transitions into the band grid (row 16 to
+ * row 18 at b0 40: 17 bands to 56), out of it (row 18 to row 16), from grid
+ * to grid, between ordinary rows of different harmonic counts (row 3 at b0 40
+ * to row 3 at b0 60 and back) and at one count (b0 119, 56 bands, to row 18).
+ */
+static void
+test_ambe2450_in_place_decode(void) {
+    static const int pairs[][2][2] = {
+        {{40, 16}, {40, 18}}, {{40, 18}, {40, 16}},   {{40, 18}, {100, 24}}, {{40, 3}, {60, 3}},
+        {{60, 3}, {40, 3}},   {{119, 16}, {119, 18}}, {{20, 0}, {90, 27}},   {{90, 27}, {20, 0}},
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        const int first[9] = {pairs[i][0][0], pairs[i][0][1], 25, 150, 70, 12, 9, 4, 1};
+        const int second[9] = {pairs[i][1][0], pairs[i][1][1], 18, 200, 90, 17, 11, 3, 6};
+        mbe_parms history, prev;
+        const int first_type = ambe2450_decode_fresh(first, &history, &prev);
+        assert(first_type == MBE_AMBE2450_FRAME_VOICE);
+        (void)first_type;
+        char ambe_d[49];
+        mbe_ambe2450_pack(second, ambe_d);
+        mbe_parms separate_cur = history, separate_prev = history, in_place = history;
+        const int separate_type = mbe_decodeAmbe2450Parms(ambe_d, &separate_cur, &separate_prev);
+        const int in_place_type = mbe_decodeAmbe2450Parms(ambe_d, &in_place, &in_place);
+        assert(separate_type == MBE_AMBE2450_FRAME_VOICE && in_place_type == separate_type);
+        (void)separate_type;
+        (void)in_place_type;
+        assert(decoded_alike(&in_place, &separate_cur));
+        /* Element 0 of each array holds the eq 44-45 edge value, as the
+         * separate history does. */
+        assert(float_bits_equal(in_place.log2Ml[0], separate_prev.log2Ml[0])
+               && float_bits_equal(in_place.Ml[0], separate_prev.Ml[0]));
     }
 }
 
@@ -1306,13 +2291,13 @@ muted_onset_then_voice(float out[160], float history) {
     }
     cur.errorRate = 1.0f; /* past any muting threshold */
     mbe_parms voiced = cur;
-    mbe_synthesizeSpeechWithPreEnhRm0f(muted, &cur, &enh, 0.0f, MBE_MUTE_NOISE_SPEC, MBE_VOICED_SYNTHESIS_DVSI,
+    mbe_synthesizeSpeechWithPreEnhRm0f(muted, &cur, &enh, 0.0f, MBE_MUTE_NOISE_SPEC, MBE_VOICED_SYNTHESIS_DVSI_IMBE,
                                        MBE_AMPLITUDE_LIMIT_NONE);
     enh = cur;
     voiced.errorRate = 0.0f;
     voiced.noiseSeed = cur.noiseSeed;
     memcpy(voiced.noiseOverlap, cur.noiseOverlap, sizeof(voiced.noiseOverlap));
-    mbe_synthesizeSpeechWithPreEnhRm0f(out, &voiced, &enh, 0.0f, MBE_MUTE_NOISE_SPEC, MBE_VOICED_SYNTHESIS_DVSI,
+    mbe_synthesizeSpeechWithPreEnhRm0f(out, &voiced, &enh, 0.0f, MBE_MUTE_NOISE_SPEC, MBE_VOICED_SYNTHESIS_DVSI_IMBE,
                                        MBE_AMPLITUDE_LIMIT_NONE);
 }
 
@@ -1343,7 +2328,7 @@ test_amplitude_safety_limit(void) {
         float pcm[160];
         mbe_process_result result;
         memset(&result, 0, sizeof(result));
-        assert(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh));
         for (int n = 0; n < 160; ++n) {
             uint32_t bits;
             memcpy(&bits, &pcm[n], sizeof(bits));
@@ -1360,19 +2345,19 @@ test_onset_mark_cleared(void) {
     char ambe_d[49] = {0};
     mbe_initMbeParms(&cur, &prev, &enh);
     mbe_set_voicing_onset_delay(&cur, 1);
-    assert(mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev) == 0);
+    expect_status(mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev), 0);
     assert(mbe_voicing_onset_delay(&cur) == 0);
     char imbe_d[88] = {0};
     mbe_initMbeParms(&cur, &prev, &enh);
     mbe_set_voicing_onset_delay(&cur, 1);
-    assert(mbe_decodeImbe4400Parms(imbe_d, &cur, &prev) == 0);
+    expect_status(mbe_decodeImbe4400Parms(imbe_d, &cur, &prev), 0);
     assert(mbe_voicing_onset_delay(&cur) == 0);
 }
 
-/* Rate 33 through its public data path: a voiced onset (b1 15) muted by the
- * error rate keeps the last synthesized model, so the pulse train starts at
- * the first audible voiced frame, from that frame alone, whatever the voiced
- * history before the unvoiced gap. */
+/* Rate 33 through its public data path: after a voiced onset (b1 15) muted by
+ * the error rate, the first audible voiced frame starts from silence, so its
+ * pulse train starts at its own start, from that frame alone, whatever the
+ * voiced history before the unvoiced gap. */
 static void
 test_ambe2450_muted_onset(void) {
     for (int history = 0; history < 2; ++history) {
@@ -1385,18 +2370,18 @@ test_ambe2450_muted_onset(void) {
             int b[9] = {history ? 70 : 40, (f < 8) ? 0 : 16, 20, 100, 30, 10, 5, 5, 3};
             mbe_ambe2450_pack(b, ambe_d);
             memset(&result, 0, sizeof(result));
-            assert(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh) >= 0);
+            expect_ok(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh));
         }
         prev.errorRate = 0.102f; /* this frame's rate 0.0969 mutes; the next, 0.0921, does not */
         int onset[9] = {60, 15, 20, 100, 30, 10, 5, 5, 3};
         mbe_ambe2450_pack(onset, ambe_d);
         memset(&result, 0, sizeof(result));
-        assert(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh));
         assert((result.flags & MBE_PROCESS_FLAG_MUTE) != 0u);
         int voiced[9] = {60, 0, 20, 100, 30, 10, 5, 5, 3};
         mbe_ambe2450_pack(voiced, ambe_d);
         memset(&result, 0, sizeof(result));
-        assert(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(pcm, &result, ambe_d, &cur, &prev, &enh));
         assert((result.flags & MBE_PROCESS_FLAG_MUTE) == 0u);
         /* The pulse train started with this frame: harmonic l's phase at its
          * end is l w0 (160 - MBE_PULSE_PEAK), to whole turns. */
@@ -1407,11 +2392,77 @@ test_ambe2450_muted_onset(void) {
     }
 }
 
+/*
+ * The silence pitch is stored by its binary32 bits (MBE_AMBE_SILENCE_W0_BITS,
+ * 2 pi / 32 rounded to nearest) whatever the rounding mode, as every reader
+ * compares it (mbe_ambe_is_silence_w0()): a build with -frounding-math would
+ * convert a double constant in the mode of the moment, so a model written in
+ * one mode would not be recognised in another. The AMBE default model (the
+ * D-STAR decoder's reset), a D-STAR b0 124 frame and a rate-33 silence frame
+ * (b0 124, b1 16), each written under FE_DOWNWARD and under FE_UPWARD where the C
+ * library defines them and fesetround() sets them, and under the mode the
+ * test starts in.
+ */
+static void
+test_silence_pitch_in_any_rounding(void) {
+    int modes[3] = {fegetround(), -1, -1};
+#ifdef FE_DOWNWARD
+    modes[1] = FE_DOWNWARD;
+#endif
+#ifdef FE_UPWARD
+    modes[2] = FE_UPWARD;
+#endif
+    const int saved = modes[0];
+    int ran = 0;
+    for (int m = 0; m < 3; ++m) {
+        if (modes[m] < 0 || fesetround(modes[m]) != 0) {
+            continue;
+        }
+        mbe_parms reset, cur, prev, dummy;
+        char ambe_d[49];
+        mbe_setAmbeDefaultModel_common(&reset);
+        mbe_initMbeParms(&cur, &prev, &dummy);
+        set_bits_zero(ambe_d, 49);
+        for (int i = 0; i < 6; ++i) {
+            ambe_d[i] = (char)((124 >> (6 - i)) & 1);
+        }
+        ambe_d[48] = (char)(124 & 1);
+        const int dstar_rc = mbe_decodeAmbe2400Parms(ambe_d, &cur, &prev);
+        uint32_t reset_bits, dstar_bits, r33_bits;
+        memcpy(&reset_bits, &reset.w0, sizeof(reset_bits));
+        memcpy(&dstar_bits, &cur.w0, sizeof(dstar_bits));
+        const int dstar_L = cur.L;
+        mbe_initMbeParms(&cur, &prev, &dummy);
+        const int r33_b[9] = {124, 16, 0, 0, 0, 0, 0, 0, 0}; /* b1 16: a silence row */
+        mbe_ambe2450_pack(r33_b, ambe_d);
+        const int r33_rc = mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev);
+        memcpy(&r33_bits, &cur.w0, sizeof(r33_bits));
+        const int restored = fesetround(saved);
+        assert(restored == 0);
+        (void)restored;
+        if (reset_bits != MBE_AMBE_SILENCE_W0_BITS || dstar_rc != 0 || dstar_L != MBE_AMBE_SILENCE_L
+            || dstar_bits != MBE_AMBE_SILENCE_W0_BITS || r33_rc != 0 || cur.L != MBE_AMBE2450_SILENCE_L
+            || r33_bits != MBE_AMBE_SILENCE_W0_BITS) {
+            printf("silence pitch, mode %d: reset %08x, D-STAR b0 124 %08x (rc %d, L %d), rate 33 %08x (rc %d, L %d)\n",
+                   m, (unsigned)reset_bits, (unsigned)dstar_bits, dstar_rc, dstar_L, (unsigned)r33_bits, r33_rc, cur.L);
+            assert(0);
+        }
+        ++ran;
+    }
+    assert(ran >= 1);
+    printf("silence pitch stored by its bits in %d rounding modes\n", ran);
+}
+
 int
 main(void) {
+    test_silence_pitch_in_any_rounding();
     test_ambe2450_layout();
     test_ambe2450_prba_reconstruction();
     test_ambe2450_pitch_law();
+    test_ambe2450_played_pitches();
+    test_dstar_played_pitches();
+    test_encoder_bits_pinned();
+    test_imbe_pitch_law();
     test_ambe2400_absolute_gain();
     test_ambe2450_differential_gain();
     test_ambe2400_error_rate_mute();
@@ -1420,10 +2471,15 @@ main(void) {
     test_ambe2400_repeat_limit_keeps_error_rate();
     test_low_band_gain();
     test_low_band_phase();
+    test_low_band_dvsi();
     test_low_band_rendering();
     test_low_band_phase_rendering();
     test_render_voicing_gains();
     test_ambe2450_vuv_rendering();
+    test_ambe2450_unvoiced_row_grid();
+    test_ambe2450_grid_prediction();
+    test_ambe2450_grid_56_bands();
+    test_ambe2450_in_place_decode();
     test_amplitude_limit();
     test_dvsi_muted_onset();
     test_ambe2450_muted_onset();
@@ -1441,34 +2497,7 @@ main(void) {
     test_high_band_shelf_shape();
     test_high_band_shelf_per_codec();
 
-    // IMBE 7200x4400: verify w0/L/K from b0
-    {
-        char imbe_d[88];
-        mbe_parms cur = {0}, prev = {0};
-        mbe_parms dummy;
-        mbe_initMbeParms(&cur, &prev, &dummy);
-
-        set_bits_zero(imbe_d, 88);
-        // Pick a few valid b0 values well inside range to avoid edge cases
-        int b0_values[] = {0, 100, 206};
-        for (unsigned i = 0; i < sizeof(b0_values) / sizeof(b0_values[0]); ++i) {
-            set_bits_zero(imbe_d, 88);
-            set_imbe7200_b0(imbe_d, b0_values[i]);
-            int rc = mbe_decodeImbe4400Parms(imbe_d, &cur, &prev);
-            // valid voice frame expected
-            assert(rc == 0);
-            (void)rc; /* Suppress unused-but-set warning when asserts disabled */
-            float w0_expected = (float)((4.0 * M_PI) / ((double)b0_values[i] + 39.5));
-            int L_expected = (int)(0.9254 * (int)((M_PI / w0_expected) + 0.25));
-            int K_expected = (L_expected < 37) ? ((L_expected + 2) / 3) : 12;
-            assert(approx_equal(cur.w0, w0_expected, 1e-6f));
-            assert(cur.L == L_expected);
-            assert(cur.K == K_expected);
-            (void)w0_expected; /* Suppress unused-but-set warning when asserts disabled */
-            (void)L_expected;
-            (void)K_expected;
-        }
-    }
+    // IMBE 7200x4400: w0/L/K from b0 (every code: test_imbe_pitch_law()).
 
     // Phase arrays initialize to zero
     {
@@ -1505,8 +2534,11 @@ main(void) {
         }
     }
 
-    // AMBE 2450 silence frames (TIA-102.BABA-1 4.1 eqs 1-3): both b0 124 and
-    // 125 use w0 = 2*pi/32, L = 14, all bands unvoiced.
+    // AMBE 2450 silence frames: both b0 124 and 125 use w0 = 2*pi/32 and all
+    // bands unvoiced (TIA-102.BABA-1 4.1 eqs 1-3) on 15 bands, as DVSI's
+    // decoder plays them (4.1 eq 2 gives 14). With V/UV row 16, as DVSI's
+    // encoder sends them: under row 16 (4.2's b1 = 0 included) the two codes
+    // are erasures, as DVSI's decoder plays them.
     {
         char ambe_d[49];
         mbe_parms cur = {0}, prev = {0};
@@ -1517,9 +2549,11 @@ main(void) {
             mbe_initMbeParms(&cur, &prev, &dummy);
             set_bits_zero(ambe_d, 49);
             set_ambe2450_b0(ambe_d, b0);
+            assert(mbe_classifyAmbe2450Frame(ambe_d) == MBE_AMBE2450_FRAME_ERASURE);
+            set_ambe2450_b1(ambe_d, 16);
             assert(mbe_classifyAmbe2450Frame(ambe_d) == MBE_AMBE2450_FRAME_SILENCE);
-            assert(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev) == MBE_AMBE2450_FRAME_VOICE);
-            assert(cur.L == 14);
+            expect_status(mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev), MBE_AMBE2450_FRAME_VOICE);
+            assert(cur.L == 15);
             assert(approx_equal(cur.w0, w0_silence, 1e-6f));
             assert((float)cur.L * cur.w0 < (float)M_PI);
             for (int l = 1; l <= cur.L; ++l) {
@@ -1541,6 +2575,9 @@ main(void) {
             mbe_initMbeParms(&cur, &prev, &enh);
             set_bits_zero(ambe_d, 49);
             set_ambe2450_b0(ambe_d, b0);
+            if (b0 == 124 || b0 == 125) {
+                set_ambe2450_b1(ambe_d, 16); /* the silence frames */
+            }
             int rc = mbe_decodeAmbe2450Parms(ambe_d, &cur, &prev);
             if (rc == MBE_AMBE2450_FRAME_VOICE || rc == MBE_AMBE2450_FRAME_SILENCE) {
                 assert(harmonics_below_nyquist(&cur));
@@ -1550,7 +2587,7 @@ main(void) {
         mbe_initMbeParms(&cur, &prev, &enh);
         set_bits_zero(ambe_d, 49);
         set_ambe2450_b0(ambe_d, 120);
-        assert(mbe_processAmbe2450Dataf(out, NULL, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, NULL, ambe_d, &cur, &prev, &enh));
         assert(harmonics_below_nyquist(&cur));
         assert(harmonics_below_nyquist(&prev));
 
@@ -1573,7 +2610,7 @@ main(void) {
             ambe_d[i] = 1;
         }
         ambe_d[48] = 1;
-        assert(mbe_processAmbe2400Dataf(out, NULL, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2400Dataf(out, NULL, ambe_d, &cur, &prev, &enh));
         assert(harmonics_below_nyquist(&prev));
         assert(harmonics_below_nyquist(&enh));
 
@@ -1625,13 +2662,13 @@ main(void) {
         mbe_initMbeParms(&cur_a, &prev_a, &prev_enh_a);
         init_result_total(&result_a, 5);
         result_a.c0_errors = 0;
-        assert(mbe_processAmbe2450Dataf(out, &result_a, ambe_d, &cur_a, &prev_a, &prev_enh_a) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result_a, ambe_d, &cur_a, &prev_a, &prev_enh_a));
 
         mbe_initMbeParms(&cur_b, &prev_b, &prev_enh_b);
         init_result_total(&result_b, 5);
         result_b.c0_errors = 4;
         result_b.protected_errors = 1;
-        assert(mbe_processAmbe2450Dataf(out, &result_b, ambe_d, &cur_b, &prev_b, &prev_enh_b) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result_b, ambe_d, &cur_b, &prev_b, &prev_enh_b));
 
         assert(cur_a.repeatCount == cur_b.repeatCount);
         assert(result_has_marker(&result_a, 'R') == result_has_marker(&result_b, 'R'));
@@ -1652,13 +2689,13 @@ main(void) {
         mbe_initMbeParms(&cur_a, &prev_a, &prev_enh_a);
         init_result_total(&result_a, 11);
         result_a.c0_errors = 0;
-        assert(mbe_processImbe4400Dataf(out, &result_a, imbe_d, &cur_a, &prev_a, &prev_enh_a) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result_a, imbe_d, &cur_a, &prev_a, &prev_enh_a));
 
         mbe_initMbeParms(&cur_b, &prev_b, &prev_enh_b);
         init_result_total(&result_b, 11);
         result_b.c0_errors = 2;
         result_b.protected_errors = 9;
-        assert(mbe_processImbe4400Dataf(out, &result_b, imbe_d, &cur_b, &prev_b, &prev_enh_b) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result_b, imbe_d, &cur_b, &prev_b, &prev_enh_b));
 
         assert(cur_a.repeatCount == cur_b.repeatCount);
         assert(result_has_marker(&result_a, 'R') == result_has_marker(&result_b, 'R'));
@@ -1678,12 +2715,12 @@ main(void) {
         mbe_initMbeParms(&cur, &prev, &enh);
         for (int n = 0; n < 2; ++n) {
             init_result_total(&result, 1);
-            assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh) >= 0);
+            expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh));
         }
         float er_before = prev.errorRate;
         float seed_before = enh.noiseSeed;
         init_result_total(&result, 7); /* Dataf fallback: total > 5 repeats */
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh));
         assert(result_has_marker(&result, 'R'));
         assert(fabsf(prev.errorRate - ((0.95f * er_before) + (0.000365f * 7.0f))) < 1e-7f);
         assert(cur.errorCountTotal == 7);
@@ -1693,12 +2730,12 @@ main(void) {
         mbe_initMbeParms(&cur, &prev, &enh);
         for (int n = 0; n < 2; ++n) {
             init_result_total(&result, 1);
-            assert(mbe_processAmbe2400Dataf(out, &result, ambe_d, &cur, &prev, &enh) >= 0);
+            expect_ok(mbe_processAmbe2400Dataf(out, &result, ambe_d, &cur, &prev, &enh));
         }
         er_before = prev.errorRate;
         seed_before = enh.noiseSeed;
         init_result_total(&result, 4); /* D-STAR repeats no frame for its corrections */
-        assert(mbe_processAmbe2400Dataf(out, &result, ambe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processAmbe2400Dataf(out, &result, ambe_d, &cur, &prev, &enh));
         assert(!result_has_marker(&result, 'R'));
         assert(fabsf(prev.errorRate - ((0.95f * er_before) + (0.001064f * 4.0f))) < 1e-7f);
         assert(cur.errorCountTotal == 4);
@@ -1731,8 +2768,8 @@ main(void) {
         typedef const char hard_ambe_frame[24];
         hard_ambe_frame* hard_fr = (hard_ambe_frame*)ambe_fr;
         int hard_ret = mbe_decodeAmbe3600x2450Frame(hard_fr, hard_d, &hard_result);
-        assert(mbe_softBitsFromHard(&ambe_fr[0][0], &soft_fr[0][0], sizeof(soft_fr) / sizeof(soft_fr[0][0]), 255u)
-               == 0);
+        expect_status(
+            mbe_softBitsFromHard(&ambe_fr[0][0], &soft_fr[0][0], sizeof(soft_fr) / sizeof(soft_fr[0][0]), 255u), 0);
         typedef const mbe_soft_bit soft_ambe_frame[24];
         soft_ambe_frame* soft_fr_const = (soft_ambe_frame*)soft_fr;
         int soft_ret = mbe_decodeAmbe3600x2450SoftFrame(soft_fr_const, soft_d, &soft_result);
@@ -1759,7 +2796,7 @@ main(void) {
 
         mbe_initMbeParms(&cur, &prev, &prev_enh);
         init_result_total(&result, 3);
-        assert(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh));
         assert(result_has_marker(&result, 'T'));
         assert(!result_has_marker(&result, 'R'));
 
@@ -1768,7 +2805,7 @@ main(void) {
         for (int total = 4; total <= 6; ++total) {
             mbe_initMbeParms(&cur, &prev, &prev_enh);
             init_result_total(&result, total);
-            assert(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh) >= 0);
+            expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh));
             assert(result_has_marker(&result, 'T') == (total < 6));
             assert(result_has_marker(&result, 'R') == (total >= 6));
         }
@@ -1776,14 +2813,14 @@ main(void) {
         set_ambe2450_b0(ambe_d, 10);
         mbe_initMbeParms(&cur, &prev, &prev_enh);
         init_result_total(&result, 4);
-        assert(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh));
         assert(result_has_marker(&result, 'R'));
 
         set_bits_zero(ambe_d, 49);
         set_ambe2450_b0(ambe_d, 120);
         mbe_initMbeParms(&cur, &prev, &prev_enh);
         init_result_total(&result, 0);
-        assert(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d, &cur, &prev, &prev_enh));
         assert(result_has_marker(&result, 'E'));
         assert(result_has_marker(&result, 'R'));
         assert(!result_has_marker(&result, 'M'));
@@ -1824,7 +2861,7 @@ main(void) {
         prev_a.repeatCount = MBE_MAX_FRAME_REPEATS;
 
         init_result_total(&result, 0);
-        assert(mbe_processAmbe2450Dataf(out, &result, ambe_d_a, &cur_a, &prev_a, &prev_enh_a) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d_a, &cur_a, &prev_a, &prev_enh_a));
         assert(result_has_marker(&result, 'T'));
         assert(approx_equal(cur_a.w0, custom_w0, 1e-6f));
         assert(cur_a.L == custom_L);
@@ -1841,7 +2878,7 @@ main(void) {
         prev_b.repeatCount = MBE_MAX_FRAME_REPEATS;
 
         init_result_total(&result, 0);
-        assert(mbe_processAmbe2450Dataf(out, &result, ambe_d_b, &cur_b, &prev_b, &prev_enh_b) >= 0);
+        expect_ok(mbe_processAmbe2450Dataf(out, &result, ambe_d_b, &cur_b, &prev_b, &prev_enh_b));
         assert(result_has_marker(&result, 'T'));
         assert(approx_equal(cur_b.w0, custom_w0, 1e-6f));
         assert(cur_b.L == custom_L);
@@ -1903,7 +2940,7 @@ main(void) {
         mbe_initMbeParms(&cur, &prev, &enh);
         prev.errorRate = 1.0f;
         mbe_initProcessResult(&result);
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh));
         assert((result.flags & MBE_PROCESS_FLAG_MUTE) != 0u);
         /* TIA-102.BABA 7.8: [-5, 5] on the 16-bit output scale (float x 7). */
         double sumsq = 0.0;
@@ -1918,7 +2955,7 @@ main(void) {
         mbe_initMbeParms(&cur, &prev, &enh);
         prev.errorRate = 1.0f;
         mbe_initProcessResult(&result);
-        assert(mbe_processImbe7100x4400Framef(out, &result, provoice_fr, imbe_d, &cur, &prev, &enh) >= 0);
+        expect_ok(mbe_processImbe7100x4400Framef(out, &result, provoice_fr, imbe_d, &cur, &prev, &enh));
         assert((result.flags & MBE_PROCESS_FLAG_MUTE) != 0u);
         float peak = 0.0f;
         for (int i = 0; i < 160; ++i) {
@@ -1931,27 +2968,26 @@ main(void) {
         /* Staged ProVoice decoding (hard and soft) carries the ProVoice
          * context into the IMBE 4400 data API and mutes bit-identically. */
         mbe_soft_bit provoice_soft[7][24];
-        assert(mbe_softBitsFromHard(&provoice_fr[0][0], &provoice_soft[0][0], sizeof(provoice_fr), 255u) == 0);
+        expect_status(mbe_softBitsFromHard(&provoice_fr[0][0], &provoice_soft[0][0], sizeof(provoice_fr), 255u), 0);
         for (int soft = 0; soft < 2; ++soft) {
             float direct[160];
             mbe_process_result direct_result;
             mbe_initMbeParms(&cur, &prev, &enh);
             prev.errorRate = 1.0f;
             mbe_setThreadRngSeed(0x1234u);
-            assert(
-                (soft ? mbe_processImbe7100x4400SoftFramef(
-                            direct, &direct_result, (const mbe_soft_bit(*)[24])provoice_soft, imbe_d, &cur, &prev, &enh)
-                      : mbe_processImbe7100x4400Framef(direct, &direct_result, provoice_fr, imbe_d, &cur, &prev, &enh))
-                >= 0);
+            expect_ok((
+                soft ? mbe_processImbe7100x4400SoftFramef(
+                           direct, &direct_result, (const mbe_soft_bit(*)[24])provoice_soft, imbe_d, &cur, &prev, &enh)
+                     : mbe_processImbe7100x4400Framef(direct, &direct_result, provoice_fr, imbe_d, &cur, &prev, &enh)));
 
             mbe_initMbeParms(&cur, &prev, &enh);
             prev.errorRate = 1.0f;
             mbe_setThreadRngSeed(0x1234u);
-            assert((soft ? mbe_decodeImbe7100x4400SoftFrame((const mbe_soft_bit(*)[24])provoice_soft, imbe_d, &result)
-                         : mbe_decodeImbe7100x4400Frame(provoice_fr, imbe_d, &result))
-                   >= 0);
+            expect_ok((soft
+                           ? mbe_decodeImbe7100x4400SoftFrame((const mbe_soft_bit(*)[24])provoice_soft, imbe_d, &result)
+                           : mbe_decodeImbe7100x4400Frame(provoice_fr, imbe_d, &result)));
             assert((result.flags & MBE_PROCESS_FLAG_PROVOICE) != 0u);
-            assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh) >= 0);
+            expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &enh));
             assert(result.flags == direct_result.flags);
             assert((result.flags & MBE_PROCESS_FLAG_MUTE) != 0u);
             for (int i = 0; i < 160; ++i) {
@@ -2201,7 +3237,7 @@ main(void) {
                 mode == 0 ? mbe_processAmbe2400Dataf : mbe_processAmbe2450Dataf;
             // Establish AMBE defaults before constructing the previous frame.
             mbe_initProcessResult(&result);
-            assert(process(out, &result, data, &cur, &prev, &prev_enh) >= 0);
+            expect_ok(process(out, &result, data, &cur, &prev, &prev_enh));
             prev.L = prev_enh.L = 56;
             prev.w0 = prev_enh.w0 = 0.05f;
             mbe_initProcessResult(&result);
@@ -2232,7 +3268,7 @@ main(void) {
         cur.errorCount4 = 7;
         prev.errorCount4 = 3;
 
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh));
         assert(cur.errorCount4 == 0);
     }
 
@@ -2254,7 +3290,7 @@ main(void) {
         result.protected_errors = 3;
         result.total_errors = 3;
 
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh));
         assert(cur.errorCount4 == 3);
     }
 
@@ -2274,7 +3310,7 @@ main(void) {
         result.c0_errors = 1;
         result.total_errors = 1;
 
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh));
         assert(cur.errorCount4 == 0);
     }
 
@@ -2305,7 +3341,7 @@ main(void) {
         prev.repeatCount = 4;
         cur = prev;
 
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh));
 
         assert(cur.repeatCount == 0);
         assert(cur.L == 39);
@@ -2335,7 +3371,7 @@ main(void) {
         cur.repeatCount = 0;
 
         assert(prev_enh.noiseSeed < 0.0f);
-        assert(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh) >= 0);
+        expect_ok(mbe_processImbe4400Dataf(out, &result, imbe_d, &cur, &prev, &prev_enh));
         /* Muted: no unvoiced noise is drawn, and the generator moves one
          * frame on from a fresh stream's start, as DVSI's does through a mute. */
         assert((result.flags & MBE_PROCESS_FLAG_MUTE) != 0u);

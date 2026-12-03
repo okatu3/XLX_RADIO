@@ -10,24 +10,1183 @@ The CTest suite includes:
 
 - API/version/result helper checks
 - ECC tests for hard and soft Golay/Hamming paths
-- AMBE 2400 encoder round trips, exact `log2Ml` parity, pitch endpoints, independent contexts and reset replay in one thread, plus behaviour on synthetic speech: noise of any colour and level stays unvoiced, steady vowels from 70 to 310 Hz are voiced and on pitch, harmonics below 2 kHz with noise above voice only the lower bits, and 240 Hz, missing-fundamental, strong-second-harmonic, glide and onset cases show no octave errors; the decoded level follows the input down 40 dB and silent or -70 dBFS input is coded as voice frames that decode near silence; the 16 DTMF digits, the call-progress tones and single tones at several phases are sent as tone frames in DVSI's layout with the index the decoder plays at their frequencies, decode within 0.5 dB of the input level and leave the prediction history unchanged, KNOX tones stay voice, voice-tone-voice prediction stays with the decoder's, a malformed history is rejected on a tone frame without touching state, and call-progress tones are timed as below (`test_ambe2400_encoder`)
+- AMBE 2400 encoder round trips, exact `log2Ml` and frame-mark parity (on frames with and without voiced bands), pitch endpoints, independent contexts and reset replay in one thread, plus behaviour on synthetic speech: noise of any colour and level stays unvoiced, steady vowels from 70 to 310 Hz are voiced and on pitch, harmonics below 2 kHz with noise above voice only the lower bits, and 240 Hz, missing-fundamental, strong-second-harmonic, glide and onset cases show no octave errors; the decoded level follows the input down 40 dB and silent or -70 dBFS input is coded as voice frames that decode near silence; the 16 DTMF digits, the call-progress tones and single tones at several phases are sent as tone frames in DVSI's layout with the index the decoder plays at their frequencies, decode within 0.5 dB of the input level and leave the prediction history unchanged, KNOX tones stay voice, voice-tone-voice prediction stays with the decoder's, a malformed history is rejected on a tone frame without touching state, and call-progress tones are timed as below (`test_ambe2400_encoder`)
 - AMBE+2 2450 encoder: frame FEC round trips of all 49 bits and single-error correction; decoded frames requantized to the same model (gain, prediction, block DCTs, PRBA and higher-order quantizers, packing); the TIA-102.BABA-1 eq 4 voicing quantizer against an independent evaluation; DTMF, KNOX, call-progress and single tones at several phases sent as tone frames the decoder plays at the input level, the DTMF frequency and twist limits, voice-tone-voice prediction, and a malformed history rejected on a tone frame without touching state; call-progress timing, checked for the D-STAR encoder too: a tone is sent once it has filled three spans and for two frames after, 45 ms bursts at any alignment stay voice, a frame rejected during that confirmation leaves the stream unchanged, a 20 ms dropout is bridged and a DTMF digit that follows is sent at once; tone edges, also checked for the D-STAR encoder: 60 ms DTMF and single tones are sent for three or four frames wherever they start, and a DTMF digit that changes directly to another leaves no voice frame between them wherever the change falls, also at a level just above the detector's floor; plus the checks shared with IMBE below (`test_ambe2450_encoder`)
 - IMBE 7200x4400 encoder: the (15,11) Hamming encoder over every data word, frame FEC round trips of all 88 bits and single-error correction, the alternating synchronization bit, and decoded frames of every harmonic count requantized to identical bits (`test_imbe7200_encoder`)
-- Shared by both (`tests/encoder_test_support.h`): `cur_mp` bit-identical to the decoder chain with `prev_mp` untouched, rejected samples leaving the stream unchanged, prediction boundary taps, 16-bit/float parity, independent contexts and reset replay, noise staying unvoiced, steady vowels from 70 to 310 Hz voiced and on pitch, no octave errors (240 Hz, missing fundamental, strong 2nd harmonic, glide, and 133, 200 and 390 Hz harmonic series), the decoded level following the input down 40 dB, quiet input coded as voice, and a one-frame flush
-- MBE speech analysis numerics: Kaiser windows, the window transform, harmonic fits and magnitudes of off-grid harmonics, noise statistics without magnitude ripple, the FFT autocorrelation against the direct sum, and the voicing thresholds (`test_speech_analysis`)
+- Shared by both (`tests/encoder_test_support.h`): `cur_mp` bit-identical to the decoder chain, its frame mark included, with `prev_mp` untouched, rejected samples leaving the stream unchanged, prediction boundary taps, 16-bit/float parity, independent contexts and reset replay, noise staying unvoiced, steady vowels from 70 to 310 Hz voiced and on pitch, no octave errors (240 Hz, missing fundamental, strong 2nd harmonic, glide, and 133, 200 and 390 Hz harmonic series), the decoded level following the input down 40 dB, quiet input coded as voice, and a one-frame flush. Also for the D-STAR encoder: a stale frame mark handed in with `cur_mp` replaced by the decoder's, and frames with no voiced band sent at the codec's fixed pitch code and harmonic count: noise decoding at the input level, vowels alternating with noise, a frame rejected at the fixed code (shown to take the fixed code with a valid history) leaving the stream and `cur_mp` untouched, and noise band-passed to 1-2 kHz and 2.4-3.2 kHz decoding with the harmonics inside the band at least 20 dB above those outside it on the fixed code's grid
+- AMBE joint vector search, for D-STAR's and AMBE+2's tables: its linear model reproduces the decoders' own mean-removed residual for random rows at every L from 9 to 56, the refinement never raises the amplitude-weighted error measured from the decoders' reconstruction and sends only rows the decoder receives (D-STAR's b8 even, 0 for blocks of at most two harmonics), and a frame the decoder reproduces exactly keeps the nearest-row search's rows (`test_ambe_vector_search`)
+- AMBE block lengths (`test_ambe_block_lengths`): the four tables, the D-STAR and rate-33 decoders' and the two encoders' (`mbe_ambe2400_enc_tables()`, `mbe_ambe2450_enc_tables()`), each row of L 9 to 56 summing to L and equal to the test's copy of TIA-102.BABA-1 Annex C but row 20, 4, 5, 5, 6 where the annex prints 4, 4, 6, 6 (rows 0 to 8 zero). The decoders, in each codec, on pairs of frames built from chosen codes at 19, 20 and 21 harmonics (every pair of the three, the second predicted from the first; every code of 20 harmonics, D-STAR b0 54 to 57 and rate 33 b0 51 to 53; four D-STAR voicing fields and twelve rate-33 V/UV rows, the band-grid rows 18, 21, 24, 26, 29 and 31 among them, which decode on 56 bands whatever the code (a frame of 56 harmonics there, and the frame after it predicted from 56 bands) and which the encoder never sends, so only the decoder is tested there), through the public parameter decoder: (1) each frame's `log2Ml` within 2e-4 of a transform formed in double (PRBA rows, 8-point inverse DCT, each block's coefficients and inverse DCT at the expected lengths, the prediction at the position the decoder rounds), and every division that moves one harmonic between two neighbouring blocks (and 5, 5, 5, 5 at 20) more than 0.05 from it (least margin measured 0.405 D-STAR, 0.732 rate 33). The 2e-4 is about 210 single-precision ulps at a value of 10 (more below): the decoder's sums each round in float and the double reference does not; it catches a wrong row by three orders of magnitude and no smaller error. (2) Each frame's `log2Ml` and gamma against an exact result formed in float by the decoder's arithmetic written out (`exact_frame()`: the codebooks from the codecs' headers and D-STAR's three constants, `cosf()` and `log2f()`, every operation in the decoder's order), compared by bit pattern where the library is IEEE, `FLT_EVAL_METHOD` is 0 and contraction is off (dev-debug, asan-ubsan-debug, notones-debug, the SIMD Debug build and the `-march=x86-64-v3` Debug build: measured difference 0) and within 1.6e-5 elsewhere (dev-release 5.25e-6, the two Clang fast-math LTO builds 5.72e-6, 32-bit Release 1.43e-6, 32-bit Debug 0, the largest differences measured). An error of an ulp or a few (the review's 1e-6 at L 20) fails it in the five exact configurations and passes in the five others. The golden PCM sequences hold no frame of 20 harmonics, and rate 33's encoder takes its model from the same public decoder, so neither they nor the parity check pin the arithmetic at L 20: the exact comparison does, where it is exact. The encoders: (3) decoder and encoder state parity by bit pattern (w0, L, gamma, the frame mark, and Vl, log2Ml and Ml over 1..L, the fields the encoders document as the decoder's) over a 1,000-frame signal at about 180 Hz that sends frames of 20 harmonics (147 D-STAR, 120 rate 33; D-STAR's existing parity test reaches 35 such frames too), rate 33's encoder sending V/UV rows 0 to 16 alone, an encoder error ending it before its bits are read and a tone status told from an error. Parity shows that each encoder predicts from the history the decoder will hold, not that either uses the right row: a codec's table header serves its decoder and encoder alike (a wrong row in it leaves no parity mismatch), and rate 33's encoder takes its model from the decoder; only a table copied into one translation unit of D-STAR's breaks it. (4) The joint refinement acting at L 20: on 300 random frames of 20 harmonics the shared quantizer `ambe_enc_quantize_residual()` changes the nearest rows on most (225 D-STAR, 206 rate 33 measured) and lowers the weighted error in all (by 4.6% and 4.9%), and rate 33's codec path (`mbe_ambe2450_quantize_amplitudes()` at b0 52) sends the shared quantizer's rows on every frame; D-STAR's own encode path is static and not reached. (5) Residuals that blocks of 4, 5, 5, 6 represent exactly (random rows decoded by the search's model of the decoder) coded through the quantizer within 1e-4 rms with the encoders' own tables and at least 0.05 rms off in the mean with row 20 put back to the annex's (measured 1.6e-7 and 1e-7 against 0.209 and 0.206). An error that is not finite fails every comparison before it is aggregated. Mutations, each failing it (Debug, the whole suite run for each; other tests failing too named): row 20 back to 4, 4, 6, 6 in D-STAR's table, in rate 33's, in both; 4, 5, 6, 5 and 5, 5, 5, 5 in both; row 19 4, 5, 4, 6 in both and in D-STAR's; row 21 4, 5, 5, 7 in both and in rate 33's (`test_golden_pcm`); a local copy of the table with the annex's row 20 in D-STAR's encoder or decoder (`test_ambe2400_encoder`, `test_ambe2400_frame_types`) or rate 33's (`test_ambe2450_encoder`, `test_ambe_vector_search`); the annex's row restored for rate-33 band-grid frames of 20 harmonics only (a mutation of the earlier grid of the code's own harmonic count: band-grid frames decode on 56 bands now and read no row 20); `log2Ml[1]` off by 1e-6 at L 20 in rate 33's decoder and in D-STAR's (the latter `test_ambe2400_encoder`, `test_ambe2400_frame_types`); the joint refinement skipped at L 20; a NaN out of the search's model of the decoder at L 20 (`test_ambe_vector_search`), and only for the own row (the same); an encoder failing on its 400th call (`test_ambe2400_encoder`, `test_ambe2450_encoder`); and, in the test itself, a NaN for the own-table round trip's error and a NaN in an alternative row's reference. At `30249f6` the restored grid row, rate 33's 1e-6 error, the skipped refinement and the two NaNs in the test passed it (checked).
+- MBE speech analysis numerics: Kaiser windows, the window transform, harmonic fits and magnitudes of off-grid harmonics, noise statistics without magnitude ripple, the FFT autocorrelation against the direct sum, the voicing thresholds, and the measures taken again on another grid (`mbe_analysis_measure_at()`: five tones at unequal levels on harmonics of the IMBE fixed grid, which the analysis does not track, up to the top of the harmonics IMBE codes; every harmonic below Nyquist returned, each tone read in its own harmonic within 1 dB, its neighbours at least 10 dB and every other harmonic at least 25 dB below) (`test_speech_analysis`)
 - Encoder context, FFT and autocorrelation plan allocation failures (each of the eleven, for the D-STAR, AMBE+2 and IMBE encoders) clean up fully; after successful allocation, encoding (tone frames included) and reset allocate nothing (`test_ambe2400_encoder_oom`, `test_ambe2450_encoder_oom`, `test_imbe7200_encoder_oom`, GNU link wrapping when LTO is disabled)
 - noise determinism and frame-state determinism checks
-- parameter and synthesis behavior checks, including an `L * w0 < pi` bound for every model the decoders emit
-- the codec paths' unvoiced synthesis: DVSI's noise generator (its period, its first samples, a cold start and a skipped frame), a subframe against the equations it implements, the window's squares summing to one, a level step inside a frame, the public `mbe_synthesizeSpeechf()` keeping the specification's rendering, a state handed from one rendering to the other, invalid arguments and models, and two streams replaying alike (`test_unvoiced_subframes`)
-- the codec paths' voiced synthesis in subframes: a steady model adding up to its harmonics, an onset starting the pulse train, a late onset, a pitch step keeping the train, the mid-frame model against an independent evaluation, linear crossfades into and out of silence, a muted frame moving the train on, stored pulse state that is not a frame's own being dropped, invalid models (harmonic counts, pitches and magnitudes of any value) leaving the neighbouring state alone, and the frame marks the decoders set: every P25 and D-STAR pitch code of an unvoiced frame, P25 voicing that stays under 505 Hz, and the previous voicing lasting to mid-frame through the P25 data path (`test_subframe_synthesis`)
-- AMBE 3600x2450 frame-type handling per TIA-102.BABA-1: frame classification, silence history freeze, repeats, erasures, tones (including unverified tone frames), muting, and recovery after mutes and tones (`test_ambe2450_frame_types`)
+- parameter and synthesis behavior checks, including an `L * w0 < pi` bound for every model the decoders emit and rate-33 V/UV rows 18-31 on their band grid of 56 bands whatever the code (`test_ambe2450_grid_56_bands`: L 56 and `w0` 2.81f / 56.0f by bits, the pinned pattern 0x3D4D880B (and the IEEE quotient where float arithmetic is binary32), at b0 0, 20, 60 and 119 and every row, the unvoiced factor from it, the grid model accepted for every code 0..119 and none outside, refused at 55 bands and on an earlier release's grid of fewer than 56 bands (its code's own L) with either saved pitch, and at b0 119, whose earlier grid had 56 bands, accepted with the pitch IEEE builds saved (0x3D4D880B) and refused with the one x87 builds saved (0x3D4D880C), the next frame's log2 magnitudes moved by exactly the prediction the test computes in double from the 56 decoded bands; `test_ambe2450_in_place_decode`: a frame decoded with one object as both models (`cur_mp == prev_mp`) equal by bits to its decode into a separate model, into, out of and within the grid and between ordinary rows of different harmonic counts; `test_ambe2450_unvoiced_row_grid`: every row 18..31 at six codes decoding the same magnitudes bit for bit, rows 0..17 row 16's log2 magnitudes band for band; `test_ambe2450_grid_prediction`: the frame after any of them the same, and other than after row 16), V/UV row 17 decoded by the public parameter decoder with no voiced band and every amplitude at the unvoiced scale, and the marks of rows 13, 15 and 17 on every row's decode, and P25's decoded w0 for all 208 pitch codes against an independent evaluation of DVSI's pitch (eq 46's nominal pitch in float times `1 + g` in double, rounded once: bit for bit where the library is built without fast-math, the 32-bit x87 build included, and within an ulp with it; the law wholly in double, unrounded, within 1.5 ulps), with L and K from the nominal pitch and ProVoice keeping the nominal pitch (`test_params`)
+- the codec paths' unvoiced synthesis: DVSI's noise generator (its period, its first samples, a cold start and a skipped frame, and the samples and next state of a frame drawn from each of its 65,536 states against the recurrence), a subframe against the equations it implements, the window's squares summing to one, a level step inside a frame, the public `mbe_synthesizeSpeechf()` keeping the specification's rendering, a state handed from one rendering to the other, invalid arguments and models, and two streams replaying alike (`test_unvoiced_subframes`)
+- P25 tones sent as voice frames: frames built with the IMBE quantizer at a tone's pitch code and voicing word pass the decoder's tone test (a DTMF tone, a single tone, the dominant harmonic's row where single tones share a pair, a call-progress pair) and fail it with another voicing word; the test's statistic is the rms of all the other decoded magnitudes (the square root of the mean of their squares) over that of the tone's, and with one other harmonic (the 10th of DTMF 1's frame) raised step by step a frame passes exactly while that statistic stays under 0.375, and a single tone, its other harmonics raised together, exactly while it stays under 0.0235; a tone frame's synthesis model (the 2^-19 pitch, the tone harmonics at one level over the synthesis droop, the others unvoiced at 0, the mark) with the decoded frame kept as the prediction history, its own model at mid-frame, advancing it as rendering it, a repeat playing the history's tone model when the frame the repeat criteria reject is another valid tone frame, and ProVoice untouched; three tone frames rendering two steady components at one model amplitude and the frame after fading the tone out; words that the decode's own test, run again on the model they sit in, does not give playing as no word, sample for sample as the same history without one (a code past the table or without rows, a row of another code, another code's row in this code's model, the real word in a model of another pitch code, a tone magnitude negative, zero, subnormal, infinite or not a number, code 1's word in a real code-2 tone frame's history, of the same L and K, and in a real code-1 frame of the same voicing whose other magnitudes fail the single-tone limit); every one of the 120 rows through a real decode playing the tone model, and three repeats after it; a tone mark with no tone model giving way, through the P25 and ProVoice paths, to the mark a voiced model carries (`MBE_FRAME_MARK_ONSET_COLUMNS`) and to no mark on a model with no voiced band, in all three states, on a frame without channel errors (the decoded mark the caller's state overwrote not recovered; where smoothing voices a harmonic, the model rendered carries the onset mark instead), the decoders' own marks kept; the public decoder clearing the word on a special frame without touching the history's word, and a status error (an invalid bit after a tone frame, a missing state) writing nothing; ProVoice keeping 0 in every `Vl[0]`, and a P25 repeat after a ProVoice frame playing the repeated model as speech; a tone across the repeat limit (three repeats play it, the fourth mutes, the reset clears the word and the mark); and the table pinned (its 120 rows with their kinds and the index, by structure, the rows tested at each of the 208 codes that name one pair of harmonics of one kind, and an FNV-1a hash that every one-unit change of a field or an entry was checked to move); P25's tone path (`test_frame_after_tone_model`: after a real DTMF 1 tone model, a voiced frame, a frame with no voiced band lacking a pitch, one at a reserved code of the pulsed state (read, the validity counter at 1) and a voiced frame the error rate mutes each take their own model at mid-frame in P25's rendering, bit for bit, the ordinary one after the same state with mark and word cleared, nothing changed in D-STAR's, rate 33's and ProVoice's renderings, rendering and advancing and the data path leaving the same train, phases and generator, the frame after them ordinary; another tone frame, three repeats of the tone, the fourth muted, and the repeat limit's reset model after them taking their own; `test_call_progress_rows`: the four call-progress rows by frames built as DVSI's encoder builds them, the row's word and one a band off, the share passing exactly under 0.33 with the other harmonics raised together (passing above 0.31, failing under 0.35), the played model's two levels against the test's own forming of them (the library's enhancement on a copy of the decoded model, across the unvoiced factor where the decoded model holds the harmonic unvoiced, times 0.988 and the droop; bit for bit in the exact builds, within 1e-6 elsewhere) in a ratio that is not the droops', the predicate accepting any two levels there each in [2^-64, 2^30] by its bits (the ratio free, `{2^-64, 2^30}` included, which no playback leaves) and refusing 0, a subnormal, a negative value, an infinity, a NaN, `FLT_MIN`, `FLT_MAX` and the floats just outside the range, a repeat playing it again, and the row's word on a history the decode leaves none in playing as none; `test_call_progress_groups`: each row at every code of its group of four (one harmonic and band count) passing with the frame's code in the word and the tone at that code's pitch, at the codes just outside the group and with a word one band off not, DTMF 1 at its own code only, and the words the decode's own test does not give playing as none (another code of the group, the next group's first code, a DTMF word at a neighbouring code of its group); `test_tone_models_and_the_quiet_gain`: a quiet dial tone (decoded mean under the knee) rendering its two levels times the quiet-frame gain against the replica, a quiet DTMF tone at its one amplitude without the gain, both passing the predicate as rendered and as the next frame's previous model, whose own model then stands at mid-frame) (`test_p25_tones`)
+- AMBE+2 and D-STAR tones through the public frame paths: each at the level of the DVSI-calibrated laws and at the frequencies DVSI's decoders play (harmonics of a fundamental on the 2^-19 grid: for the dual tones Annex J's, except IDs 145 and 147, whose fundamentals are DVSI's own, with DTMF "1" at 693.909 + 1214.340 Hz; for the single tones their own rule, harmonic ID / 16 + 1, not Annex J's harmonic numbers, with ID 46 at 1437.469 Hz, harmonic 3 of 31402 units; D-STAR's tones as the AMBE+2 tone of the same nominal pair) (`test_tones`)
+- the codec paths' voiced synthesis in subframes: a steady model adding up to its harmonics, an onset starting the pulse train, a late onset (in the rate-33 rendering no band voiced at mid-frame whatever the frame before, and after a voiced frame the train running on through the first subframe at that frame's pitch and through the second at this one's; in the other renderings acting after a frame with no voiced band only), a pitch step keeping the train, the train taken an octave down or up before a subframe step whose period ratio lies within 20% of 2 or of 1/2 (`test_octave_steps`: ratios 1.70 and 0.55 take the step and 1.55, 2.45, 0.62 and 0.39 glide, each case first shown to tell the two apart by 0.05 cycle, the stored pulse phase within 1e-5 and in [0, 1) as stored, read from its bits, and advancing leaving the same pulse state, `PSIl` and `PHIl` as rendering; `test_stored_phase_range`: a phase that reaches 0.9999999917 cycle at a frame's end stored as 0), the mid-frame model against an independent evaluation, phases following `log2Ml` rather than the rendered amplitudes (the mid-frame model's between frames of different pitch too) and untrusted `log2Ml` values, the mid-frame pitch of the subframe renderings (`test_ambe2450_mid_pitch`, `test_ambe2450_mid_pitch_codes`, `test_dstar_mid_pitch`: since the AMBE mid-frame change rate 33's floored parabola and D-STAR's geometric mean times 1 + 5.0e-5, described with the change's other tests below), advancing and rendering leaving the same pulse train in the rate-33 rendering, the waveform test's independent rendering (which regenerates its phases from `log2Ml` on its own, computes rate 33's mid-frame pitch as its own form of the floored parabola and D-STAR's with the excess, reads the mid-frame magnitudes and phase sources where each rendering reads them (by position in D-STAR's and rate 33's, by frequency in P25's and ProVoice's) with its own interpolation, and computes the mid-frame model's harmonic count from its own mid-frame pitch, matching the library's bit for bit where IEEE arithmetic allows, over shaped spectra rendered with a shelf, has its own copy of the octave rule, through steps an octave down and up and a glide, its train running on from a frame marked `MBE_FRAME_MARK_MID_COLUMN_0` in the rate-33 rendering alone (a row-17 frame followed by a row-13 frame), and computes the mid-frame voicing itself from the rules as the parity document states them, `reference_mid_voicing()`, in D-STAR's and P25's renderings the 500 Hz columns' rule, from its own column samples in double, every pitch there played 0.1% above the one listed so that no position the rule rounds falls on a whole number) in all three codec renderings (D-STAR's, P25's and rate 33's), linear crossfades into and out of silence, a muted frame moving the train and the noise generator on in all three renderings, advancing leaving the train, the phases and the noise generator where rendering leaves them through every mark that shapes the mid-frame model (`test_advance_follows_the_marks`, in all three renderings: P25 onsets read in columns before a voiced run and the mark changing nothing inside one, late onsets after unvoiced and voiced frames, rate 33's rows 13 and 17), without a transform plan and with a real one (where a rendered frame leaves its own subframe's second half in `previousUw` and an advanced one none), stored pulse state that is not a frame's own being dropped, invalid models (harmonic counts, pitches and magnitudes of any value) leaving the neighbouring state alone (a harmonic count outside 1..56 in either frame, in all three renderings, leaving the current state byte for byte as it was, rendered and advanced: P25's rendering marks the model it renders only on a frame it takes), untrusted unvoiced overlaps (`test_untrusted_unvoiced_overlap`: not a number of either sign, plus and minus infinity, plus and minus `FLT_MAX` and 2^127 in the subframe rendering's `previousUw`, directly and through the P25 data path, and in `mbe_synthesizeSpeechf()`'s `previousUw` and noise overlap: the frame finite, and playing as with 0 there where a `previousUw` sample is not a finite number or a noise-overlap sample lies outside the 0 to 53124 its generator writes, 53124 itself playing as stored, and a huge finite `previousUw` sample playing as stored: its own value from the subframe rendering alone, the output limit of its sign through the P25 data path and `mbe_synthesizeSpeechf()`; a guard against a defect inherited from main, found in review), the noise-overlap helper itself (`test_noise_overlap_guard`: in-range values, 0.5 and a subnormal among them, copied bit for bit, every value outside the range read as +0, and a buffer that overlaps the overlap filled as `memmove()` fills it), and the frame marks: each stored as its value in float and read only from that exact value, 6 and 7 included (`test_frame_marks`), every P25 and D-STAR pitch code of an unvoiced frame, the previous voicing lasting to mid-frame through the P25 data path (`test_p25_voicing_persists`), held there in the bands whose column, or the column 250 Hz higher, the frame before covers, D-STAR's 500 k Hz and P25's from 505 Hz (`test_voicing_held_by_columns_without_a_pitch`), the 500 Hz columns a P25 onset starts with (`test_p25_onset_columns`: a frame voiced in its first band only late at pitch code 56 and early at 55, harmonics 1 and 2 sounding at mid-frame and the third not; the word `1000001100` early at 86, harmonics 19 to 23 sounding, and late at 92; `1011` then unvoiced bands early at 79, harmonics 7 to 11, and late at 92, 99 and 102; a frame voiced throughout at code 0 silent at mid-frame at its 9th harmonic, 3.65 kHz; through the P25 data path the pulse train starting with the frame or at mid-frame, ProVoice alike), the onset-columns mark changing nothing after a voiced frame and a frame played as a P25 tone model keeping its own model (`test_p25_onset_columns_only_at_onsets`), the mid-frame voicing of D-STAR and P25 by 500 Hz columns against the rule stated in the test on the decoders' own inputs (`test_dstar_mid_columns_by_words`: all 256 pairs of D-STAR voicing words at twelve pairs of pitch codes, the same code, b0 0 (418 Hz, two or three harmonics a band) among them, and steps between codes, from the words' band bits, onsets of all fifteen voiced words and each followed by a frame lacking a pitch included, and in the rate-33 rendering this frame's voicing, or the hold through a frame lacking a pitch that rendering keeps; `test_dstar_mid_columns_table`: 1101 -> 1111 and 1111 -> 1101 starting late and letting go column 5 under column 6 voiced in both, 1000 -> 0100 voicing column 1, an onset starting the top column late, a frame lacking a pitch letting the top column go, a frame at an unvoiced code holding nothing; `test_p25_mid_columns_by_words`, from the voicing words: covered and uncovered columns and the 250 Hz reach at onsets, the isolated last band of a frame of 9 harmonics (word `001`) covering column 5, the exception at 37 harmonics and not at 36 nor with band 11 voiced, frames lacking a pitch after one voiced from 1005 Hz (held) and after ones voiced in isolated bands only (nothing held), in-run changes both ways and pitch steps, and the rate-33 rendering as for D-STAR; `test_p25_mid_columns_cases`: the exception's harmonics, a frame after a speech model marked as a tone model, which the decoder's own test refuses, taking the rule as after the same model unmarked; `test_p25_nearest_harmonic_across_a_step`: b0 134, word `000000000010`, then b0 161, word `111111111101`, the mid-frame harmonic 36 at 33.4999986 of the first frame's harmonics read at 33 (voiced) and kept voiced; `test_p25_mid_columns_across_steps`: 3,797 pairs of different pitch codes (steps of up to 205 codes up and 206 down), the pair 134 and 161 both ways among them, four voicing words each, 60,752 frame pairs, against the rule stated on the words, each frame's nearest harmonic in double with ties upward; `test_dstar_exact_column_edge`: a 250 Hz model whose harmonic 2 lies exactly on the 500 Hz edge, in the upper column; `test_rate33_hold_past_l`: rate 33's kept 505 Hz hold against a reference in the library's float arithmetic, a harmonic past L read at L, at 100 Hz with L 1, at the pitch whose bits are 0x3e0761b7 (the float quotient exactly 3, where a double one reads harmonic 4; not compared in builds that evaluate float wider than float, where 32-bit x87 Release reads harmonic 4 too) and at `FLT_MIN`; `test_p25_forged_tone_in_state`: `MBE_FRAME_MARK_TONE` forged in any of the three states of a stream leaving the samples and all three states exactly as without it, P25 and ProVoice through `mbe_processImbe4400Dataf()` and ProVoice through its own entry point, `mbe_processImbe7100x4400Framef()`, on frames packed for it; the columns' rule reads no mark of the previous model, while `mid_pitch()` and the train's loading still read its `PITCH_CARRIES`, `PITCH_ABSENT` and `PREVIOUS_HELD`); D-STAR's column positions at the ordinary pitch codes 0 to 123, read at the stored (played) pitch, the decoder's own columns at its nominal f0 (and the column 250 Hz above too but at b0 23, harmonic 11, whose two readings both lie in band 3), at least 1.1e-4 of a column from a whole number and 1.5e-5 from a half (1.22e-4 at b0 80, and 2.00e-5 in IEEE builds, 1.81e-5 with fast-math and x87 as at the base, at b0 122, a code that plays the law; `test_dstar_column_edges`; code 124's silence model, at 250 Hz, lies exactly on positions 0.5 and 1.0, a margin of zero, and decodes with no voiced band); the pulse train through a frame lacking a pitch after a frame voiced above its first band running on when a column holds and starting afresh when none does, rendered and advanced alike, D-STAR and P25 (`test_train_through_held_columns`); a band with no state in either frame playing nothing at mid-frame where the columns decide, and pitches and harmonic counts no decoder gives leaving no voiced band (`test_mid_columns_bands_with_no_state`); every mark value and a stored value that is none, in the frame before, this frame or both, in each subframe rendering, the mid-frame voicing the reference's and rendering and advancing alike (`test_marks_with_columns`); every mark value in each of a stream's three states through each codec's data path playing finite samples, exactly as the stream with no mark there in every slot (`test_marks_in_codec_states`), `MBE_FRAME_MARK_MID_COLUMN_0` set in each of a stream's three states after voiced frames and a frame with no voiced band through whose first half the train ran on (rate 33 V/UV row 17, D-STAR b0 34 and P25 and ProVoice b0 25, which lack a pitch), before a voiced frame, directly or after a lost frame, through D-STAR's, P25's and rate 33's data paths and ProVoice's own entry point (`mbe_processImbe7100x4400Framef()`, frames packed for it), against the same state with no mark in that slot: on the last frame played in the rate-33 path, before the voiced frame, the train that frame stored loaded, the samples and the three returned states those of the stream with `MBE_FRAME_MARK_PITCH_ABSENT` there; everywhere else the samples bit for bit those with no mark, the returned states after the voiced frame exactly those, and after a lost frame alike in everything but the mark word, the forged 6 in `prev_mp` carried into all three returned states by D-STAR's, P25's and ProVoice's repeat and kept in rate 33's history, every other mark word the stream's; and in D-STAR's, P25's and ProVoice's paths the train the last frame played stored shown to change the samples when it runs on, so that 6 put over its own `MBE_FRAME_MARK_PITCH_ABSENT` plays as no mark does (`test_row17_mark_in_codec_states`; placed after `test_p25_forged_tone_in_state`), every column edge and every edge 250 Hz lower at least 5.97e-5 of a harmonic from a whole number at each of the 208 pitch codes at the pitch P25 plays (b0 152 at 2005 Hz), and 1.55e-4 at ProVoice's nominal one (b0 36 at 2755 Hz) (`test_p25_onset_edges`), an onset frame muted by the error rate leaving the pulse train and the noise generator where the same frame heard leaves them but no unvoiced overlap, which on the test's input (an onset with unvoiced bands, and the same error history after it in both streams) makes the frame after differ in its first 80 samples only (`test_p25_muted_onset_advances`), a frame that decodes with no voiced band after frames with none, whose adaptive smoothing voices harmonics, rendered as an onset read in the columns, decoded, repeated and muted alike (`test_p25_smoothed_onset`: one harmonic voiced covers no column and starts the train at mid-frame, harmonics 5 to 12 cover one and start it with the frame; the history keeps the decoded model and mark, the model rendered carries `MBE_FRAME_MARK_ONSET_COLUMNS`), each mark of the mid-frame voicing (5, 6, 7 and the late onset) acting in its own codec's rendering only, while the other marks act as marks in every rendering (`test_marks_act_in_their_own_rendering`: in D-STAR's rendering 5, 6 and 7 play as no mark and a late onset acts after a frame with no voiced band only; in the rate-33 rendering 5 plays as none; on the previous model, a frame with no voiced band through whose first half the train ran on, 6 renders the next frame as `MBE_FRAME_MARK_PITCH_ABSENT` and `MBE_FRAME_MARK_PREVIOUS_HELD` do in the rate-33 rendering and as no mark in D-STAR's and P25's, the two told apart in each), P25's rendering marking the model it renders (`test_p25_rendering_marks_the_model_it_renders`: on a voiced model every mark but a tone model's `MBE_FRAME_MARK_TONE`, the late onset and the held previous model included, rendering as the onset mark and replaced by it; a model with no voiced band keeping any other mark and losing the onset mark), rate 33's marks in a caller's P25 history or last frame played playing as none before a rejected frame and the frame after it (`test_p25_foreign_marks_in_state`), and the marks that shape the mid-frame voicing on a caller's state, with any pitch bit pattern in either frame (none, subnormal, the largest float, just under and past Nyquist), harmonic counts 1 and 56 and voicing values no decoder gives, rendering finite samples and state, rendered or advanced, from silence or not, under the sanitizer build too (`test_untrusted_mid_voicing_marks`), and the previous model held to mid-frame by a rate-33 silence frame; a frame that starts from silence: the independent rendering of the waveform test through such frames, a steady voiced pair rising as n / 80 of the ordinary rendering from an empty train, stale pulses, phases and overlap neither sounding nor moving the new train, a silence frame rising to its own model, and advancing leaving the pulse train and the noise generator where rendering leaves them (`test_subframe_synthesis`)
+- the pulsed state of D-STAR and P25 (`test_subframe_synthesis`): the waveform test's independent
+  rendering has the rule from its statement: the 56 patterns typed from the published table, each
+  code found from the pitch the codec's public decoder gives it, compared by bit pattern; the bands
+  by their 500 Hz channel and that of 250 Hz more, the frequency l w0 4000 / pi in double as the rule
+  states it (no channel edge avoided); the alternation of the pulses; the pulse 24 samples after its
+  model's point through the two models' pulsed bands within one interval; the voiced response with
+  the unvoiced factor taken out, its window and the low-band roll-off's gain and phase in this test's
+  own double arithmetic, a harmonic rendered only below Nyquist as the library compares it (the
+  product l w0 in float); clause 5's mid-frame pitch; and P25's validity counter and read flag
+  (`reference_read_codes()`, `reference_next_count()`). Its pieces from the library: in the waveform
+  tests the three models as `mbe_subframe_own_model()` and `mbe_subframe_mid_model()` build them,
+  the two own models whole (pitch, harmonic count, voicing and magnitudes) and the mid-frame model's
+  magnitudes, the mid-frame model's pitch and harmonic count checked against the test's own and
+  replaced by them, and its voicing too but on a frame marked `MBE_FRAME_MARK_PREVIOUS_HELD` (where
+  the library's copy of the frame before's own model stands), the phases the test's own
+  (`reference_own_phases()`, `reference_mid_phases()`); in the data-path tests the models' pitch,
+  harmonic count, magnitudes and regenerated phases as the library builds them (the mid-frame
+  model's pitch and harmonic count checked against the test's), the unvoiced synthesis of the bands
+  left unpulsed (`mbe_synthesizeUnvoicedSubframes()`, DVSI's generator), and, where a test says so,
+  the spectral enhancement, the repeat synthesis and the tone renderer. It plays a stream through the state
+  (`test_waveform_through_pulsed_codes`: frames with no voiced band without a code and with codes
+  whose own, mid-frame or both patterns pulse, in every order of two and three (a de Bruijn
+  sequence), default-code frames, voiced frames before and after each kind, tone models before and
+  after frames with codes and a caller's tone mark on a frame with a code, frames from silence, and
+  P25's counter walked to its floor and its ceiling), sample for sample in D-STAR's, P25's, rate
+  33's and ProVoice's renderings, the last two playing no pulse at the same pitches, every frame's
+  stored state compared with the test's own constants (slots 34, 35 and 36, `1.0f` by its bits);
+  D-STAR's pulsed bands at a channel's edge (the 3rd harmonic at 749.999964 Hz, which a float
+  product would put on the edge) and, in IEEE builds, at Nyquist (`test_pulsed_channel_edges`);
+  every one of the 56 codes of each codec through its data path
+  (`test_pulsed_codes_through_data_paths`: a stream of the default code, the reserved code three
+  times, the default code, the code and the default code, every frame checked (D-STAR's stream first
+  plays one unchecked frame, after which its first call's replacement of the initial state is
+  behind it), amplitude fields random, P25's built with the IMBE quantizer, each frame against the
+  rule's pulses plus the library's unvoiced synthesis (DVSI's generator) of the bands the reference
+  leaves unpulsed and the state each frame stores; ProVoice, through its own entry point, fed the
+  bits the P25 stream played, frame for frame, and playing them with no pulsed band); P25's counter
+  through its data path (`test_p25_validity_counter_walk`: a fresh stream reading its first code,
+  frames at b0 127, the code this library's P25 encoder sends such frames, taking it to -10 and
+  holding it there, the next ten code frames not read and the eleventh read, the ceiling of 3,
+  ten frames at the default code b0 25 bringing it from -10 to 0, a voiced frame leaving it, and
+  D-STAR reading every code after twelve frames outside its table); the counter through P25's
+  repeats, its repeat limit's mute and the error rate's (`test_p25_counter_through_a_mute`: every
+  one of fifteen lost frames checked for its repeat count, mute flag, model, counter and read flag,
+  losses 1 to 4 replaying the decoded model, the 4th muted, loss 5 installing the reset model with a
+  repeat count of 0 and the mute flag clear, mutes again at losses 9 and 14; after three code-48
+  frames the counter stands at 3 through the run and the next code frame is read, after twelve
+  frames at b0 127 it stands at -10 and the next code frame is not read and raises it to -9; three
+  frames muted by the error rate at b0 127, advanced unvoiced, lowering it from 1 to -2 and the
+  next two code frames not read); the counter's steps from every value it holds for a voiced model,
+  a tone model, the default code, a reserved code, b0 127's pitch, a pitch an ulp off a reserved
+  code, the two floats beside the default code's pitch and the reset model's pitch, rendered and
+  advanced alike (`test_pulsed_count_steps`); the frame
+  before's read flag deciding its own model's pulse and clause 5 (`test_pulsed_read_flag`); the
+  three slots read by their bits (`test_untrusted_pulsed_state`: 59 bit patterns, not a number,
+  infinities, subnormals, the zeros, the largest floats, 0.5, 1.0 and its neighbours, every whole
+  number the counter holds and both its neighbours (the test checks that the list holds them) and
+  whole numbers past its range, in each slot, a
+  frame after each playing and storing what it does after the value the slot reads as; in D-STAR's
+  rendering the read flag and the counter not read; a state without the subframe mark read as a
+  fresh stream's); no pulsed state in rate 33's, ProVoice's or the TIA rendering's subframes
+  (`test_pulsed_renderings`); every pitch code, P25 0..207 and D-STAR 0..123, decoded by the public
+  decoders with no voiced band (the test requires all 208 and all 124 to decode so), each ordinary
+  one playing no pattern and each reserved one its own, and P25's counter stepped by each as the
+  rule says, -1 for an ordinary code and +1 for b0 25 and the 56, D-STAR's left at 0
+  (`test_ordinary_codes_carry_no_pattern`); what has a code
+  (`test_pulsed_state_is_the_models`: pitches one ulp from each code's having none, a voiced band
+  taking it away, a band with no state left unpulsed, every mark of either frame leaving the pulses
+  alone but the two that put another model at mid-frame, `MBE_FRAME_MARK_PREVIOUS_HELD` and
+  `MBE_FRAME_MARK_TONE`); a caller's `MBE_FRAME_MARK_PITCH_ABSENT` holding voiced bands at
+  mid-frame on a frame with a code, whose mid-frame model then takes no pattern
+  (`test_pulsed_held_by_a_forged_mark`); a muted frame storing the emission as rendering it does
+  (`test_pulsed_advance_stores_the_emission`); adaptive smoothing that voices a band taking the code,
+  the frame storing no emission, no read code and the counter it found, rendered and, muted by the
+  error rate, advanced (`test_pulsed_smoothing_takes_the_code`); D-STAR's lost frames, its repeat limit's mute and the
+  voice after it (the resume from the prediction history at 0.3 of its amplitudes rebuilt by the
+  test, with the library's spectral enhancement and its unvoiced overlap from the library's repeat
+  synthesis, and compared wholly; the two frames after wholly), its tone's first frame (the repeat of the last frame fading out under the tone over the
+  first 80 samples) and the voice frame after the tone (fading in under the tone's tail), the tone
+  and its tail from the library's tone renderer, and P25's repeats, each frame against the rule
+  within one stream (`test_pulsed_repeats_mutes_and_tones`); and ProVoice after a caller's model at
+  a P25 reserved pitch, with each of the 59 bit patterns in each of the three slots and each of 13
+  mark values (`test_provoice_has_no_pulsed_state`). Mutations checked to fail them, each pulsed-state test run alone (in the whole suite
+  every one fails `test_subframe_synthesis`), named by the tests that fail (the waveform stream, the
+  channel edges, the data paths, the counter's walk, the counter's steps, the mute test, the read
+  flag, the slots, the renderings, the ordinary codes, the smoothing test, the repeat and tone test,
+  and the rest by their names): the pulse at 23 or 25 samples (waveform D-STAR and P25, edges, data
+  paths, walk, repeats); the alternation dropped (waveform, data paths, walk, slots, steps,
+  repeats) or inverted (all but the waveform's rate-33 and ProVoice runs, the mute test, D-STAR's
+  slots, the smoothing, the forged-mark and the ProVoice tests); a voiced model counting as having
+  emitted (waveform, all four renderings); the pulse ringing on past the next model's point
+  (waveform, data paths, repeats); the voiced train through pulsed bands, or the pulse through voiced
+  bands (waveform D-STAR and P25); pulsed bands also playing noise (data paths, walk, repeats); the
+  reach of 0 or 500 Hz (waveform, edges, data paths, repeats); the two patterns swapped (waveform,
+  edges, data paths, read flag, `test_pulsed_state_is_the_models`, repeats); the table shifted by
+  one code (waveform, edges, data paths, walk, repeats); D-STAR taking P25's mid-frame pitch (its
+  waveform, edges, data paths, read flag, repeats) or P25 D-STAR's (its waveform, data paths, walk,
+  read flag, repeats); `mbe_advance_subframes()` not storing the emission (steps,
+  `test_pulsed_advance_stores_the_emission`); ProVoice taking P25's pulsed state (its waveform,
+  renderings, the ProVoice test); the counter ignored, or read at -1 (P25's waveform, walk, the mute
+  test, slots, steps, read flag); its ceiling 2 or 4 (P25's waveform, data paths, walk, the mute
+  test, slots, steps, repeats); its floor -9 or -11 (walk, the mute test, slots, steps); b0 25 not
+  counted (P25's waveform, data paths, walk, steps, ordinary codes,
+  `test_pulsed_advance_stores_the_emission`, repeats); a voiced frame lowering it (P25's waveform,
+  walk, steps, smoothing) or raising it (walk, steps, smoothing); a model at no code's pitch
+  lowering it (P25's waveform, the mute test, steps); the counter applied to D-STAR (D-STAR's
+  waveform, edges, data paths, walk, slots, steps, read flag, ordinary codes,
+  `test_pulsed_advance_stores_the_emission`, repeats); the read flag of the frame before ignored
+  (P25's waveform, walk, slots, read flag); an ordinary code (b0 12) leaving the counter (ordinary
+  codes); the float just above b0 25's pitch counting as b0 25 (steps); a forged counter word
+  (`0xC0E00001`) read as -7 (slots); a reserved frame the smoothing voices still read and raising the
+  counter (smoothing); the first 80 samples of D-STAR's voice after the repeat limit's mute erased
+  after a b0 69 frame (repeats); the outgoing repeated speech erased when a tone follows a b0 69 frame
+  (repeats); a harmonic's frequency formed in float (edges); P25 b0 1 or b0 12 taking pattern 48
+  (ordinary codes); "emitted" stored as `3.0f` (waveform, edges, data paths, walk, slots, advance,
+  repeats); the TIA rendering falling through to D-STAR's codes (renderings); the Nyquist comparison
+  in double (edges, IEEE builds); the low-band roll-off's corner at 101 Hz (waveform, all four
+  renderings, edges, data paths, walk, repeats, and six other test programs). Five of them (b0 12 leaving the
+  counter, the float above b0 25's pitch, the forged word, the smoothed frame, the erased resume)
+  passed the tests as they stood at `6a97d51`. A scratch harness outside the
+  repository, built against the baseline's and the head's libraries in each of the ten local
+  configurations, compares rate 33's and ProVoice's data paths, `mbe_synthesizeSpeechf()` and the
+  three encoders byte for byte over streams whose caller states hold reserved pitches, every mark
+  and values in the slots ([DVSI parity](dvsi-parity.md#november-2026-the-pulsed-state)).
+- rate 33's pulsed rows (`test_subframe_synthesis`; [DVSI parity](dvsi-parity.md#rate-33-the-pulsed-rows)):
+  the waveform test's independent rendering has the rule from its statement: the fourteen masks of
+  V/UV rows 18 to 31 typed as the document prints them, the word a frame carries in `PHIl[0]` and
+  the one it stores in slot 37 formed in the test (`test_row_word()`), the frame's model checked
+  against the band-grid model of the word's code by bit pattern, the bands by their 500 Hz channel
+  and that of 250 Hz more in double, the pulse times computed in thousandths of a sample and rounded
+  to float once (`reference_row_time()`), and each pulse rendered through its own model's pulsed
+  bands only, under that model's crossfade weight, rising in the interval that ends at its point and
+  falling in the one that starts there, from its time or the interval's start
+  (`reference_row_render()`), with the voiced response of the pulsed state's reference (its window,
+  the unvoiced factor taken out in the library's arithmetic, `reference_pulsed_magnitude()`: the
+  factor in float rounded to float, the quotient in double rounded to float and capped at `1e30f`,
+  which a fast-math build of the library may evaluate otherwise; the low-band roll-off in the test's
+  own arithmetic). What it takes
+  from the library for the rows: the band-grid model of each code (its w0 and L) as the public
+  decoder, `mbe_decodeAmbe2450Parms()`, gives it, and the three models as the pulsed state's
+  reference takes them (`mbe_subframe_own_model()` and `mbe_subframe_mid_model()`, the mid-frame
+  model's pitch, harmonic count and voicing checked against the test's own). It plays every row at
+  every code 0..119 (all 1,680 pairs, so that each pair's playback, not only its word, is checked;
+  rows 24 and 25 at every pair of grid indices that occurs) between frames with no voiced band, so
+  that pulses fall before their model's window, in its rising half, on either side of its point (b0
+  79 puts a single-row pulse 0.626 sample before it, b0 80 0.390 after it; no legal code puts a pulse
+  exactly on a model's point), in its falling half and (own models) in the next frame, L 9 and 56
+  among them; plain, own-pulsed, mid-pulsed and
+  both-pulsed frames in every order of two and three (a de Bruijn sequence); voiced frames before and
+  after each kind; silence frames after pulsed ones; repeats (held words) of each kind, twice for
+  own-only and both-pulsed rows, and the frame after; frames from silence of each kind and after
+  pulsed frames; and words on models with a voiced band
+  (`test_waveform_through_pulsed_rows`), sample for sample in rate 33's rendering and in D-STAR's,
+  P25's and ProVoice's, which play no pulsed row at the same frames, every frame's stored slot
+  37 compared with the test's own word. Through the data path and the decoder: every row 0..31 at
+  every code 0..119 decoded by the public decoder and through `mbe_processAmbe2450Dataf()` from a
+  fresh state, a word in all three returned states exactly for rows 18..31, none for silence
+  frames, erasures, a tone frame or a rejected repeat from a fresh state, and a rejected repeat
+  after a word frame holding the repeated frame's held word (`test_r33_rows_decoder_word`); the
+  repeat of rows 19, 24 and 27, twice, and the frame after, against the same stream with the word
+  cleared (`test_r33_rows_repeat`); the repeat under a tone's first frame, rows 20 and 27, its
+  first 80 samples differing from the stream without the word by 1 - n / 80 of the difference
+  between the two repeats (each rendered with the library's repeat loader and its repeated-speech
+  synthesis, unlimited) (`test_r33_rows_under_tone`); a frame advanced unrendered storing what rendering stores
+  (`test_r33_rows_advance`); rate 33's adaptive smoothing voicing no band of a grid frame that
+  TIA-102.BABA's (P25's rendering) voices, D-STAR's rendering voicing none either, the frame playing and storing, rendered and, muted by the
+  error rate, advanced, as without the error count, the returned `PHIl[0]` holding the frame's word by its bits, and a band the caller voiced making the frame no
+  pulsed-row frame (`test_r33_rows_smoothing`); fully pulsed
+  frames playing no noise (`test_r33_pulsed_bands_play_no_noise`, with and without the unvoiced
+  synthesis); the 2,640 values that are words (the decoder's 1,680, rows 18..31 not held, and the
+  repeat's 960, rows 18..25 held; a held form of rows 26..31 is none) and both float neighbours of
+  each, 78 bit patterns of every class (`k_slot_values` and `k_row_values`, 77 distinct, three of
+  them words; 4088.0f, held row 25 with the code 120, and 4096.0f, held row 26 code 0, among the
+  others), words of every row, code and held form in `PHIl[0]` on a grid model and in slot 37 of
+  the last frame's state, a word on a model with a voiced band (harmonic 1 only, its mid-frame model
+  unvoiced), on a pitch an ulp off the grid, on the grid pitch with another harmonic count, of a
+  code of another L, a held word of row 28, the stored word with the last model an ulp off its grid
+  pitch, and a state without the subframe mark, each playing and storing as the state with no word,
+  or, taken, playing otherwise than it and storing in slot 37 its word for rows 18..25 and 0 for
+  rows 26..31, whose own mask is empty (`test_untrusted_row_words`); the
+  repeat loader leaving a caller's word on a model that is not its code's grid model (a word of row
+  20, one of row 28, a held word of row 20, and row 20's word of code 40 on code 0's grid model)
+  through `mbe_processAmbe2450Dataf()`: an erasure returning the branch point's `PHIl[0]` in all
+  three states (the value in `cur_mp` and `prev_mp_enhanced`, 0 in `prev_mp`), and the samples and
+  the states but for that word of the same stream without the value
+  (`test_r33_repeat_leaves_foreign_words`); the scope of that guarantee: on the grid model of code 40
+  with harmonic 1 voiced, a word of row 20 or of row 28, then three repeats and the repeat limit's
+  mute, the loader, which tests the grid and not voicing, returning the held form 3368.0f in
+  `cur_mp` and `prev_mp_enhanced` (row 20) or clearing the word (row 28) where the branch point
+  returned the value, while the samples, slot 37 and every other field of the three states are
+  those of the stream without the word, its mute noise seeded alike
+  (`test_r33_repeat_on_a_voiced_grid_model`); what is not
+  promised, as the limit of the representation: a caller's word on the grid model of its code plays
+  as the history of a frame of that row, in `PHIl[0]` before an erasure and in slot 37 before a frame
+  of row 16 (`test_r33_forged_history_plays`); a pulsed band at the cap, every `Ml` at 1e30, against
+  the independent rendering at the capped magnitude (`test_r33_pulsed_magnitude_cap`); and every
+  pair's pulse times by their bits, a float replica of the library's pulse rendering fed the times
+  in double rounded once reproducing the library's frame and the frame after it sample for sample
+  (`test_r33_pulse_times_by_bits`): the times in float differ at 132 of rows 24 and 25's 480
+  evaluations (and the single law's at 212 of 360). It compares bit for bit where the test can
+  reproduce the library's arithmetic (`PULSE_REPLICA_EXACT`: the library built without fast-math,
+  float expressions in float or, unoptimized, stored at each statement as the library stores them,
+  and no contracted multiply-adds where the target fuses them, which CMake states for the private
+  tests with `MBELIB_TEST_FP_CONTRACT_OFF` in GCC's and Clang's Debug builds), and elsewhere within
+  a thousandth of the two frames' peak, a tolerance that cannot tell the times formed in float from
+  those formed in double. Of the ten local configurations, dev-debug, asan-ubsan-debug,
+  notones-debug, the Debug build with SIMD, the Debug `-march=x86-64-v3` build and the 32-bit Debug
+  build compare bit for bit, and the float-times mutation fails in each; dev-release, the two Clang
+  fast-math LTO builds and the 32-bit Release build take the tolerance, and the mutation passes in
+  each: it is caught only in the former six. P25's slots 34 to 36 not read as a row by rate 33's
+  rendering, and slot 37 not read by D-STAR's, P25's or ProVoice's rendering, each writing 0 there
+  (`test_row_slot_between_renderings`); and words in each of the three states' `PHIl[0]` and in slot
+  37 of D-STAR's, P25's and ProVoice's streams through their own entry points, then a lost frame and
+  a voiced frame, playing as the same state with no mark there, the returned states alike but for
+  the mark word (`test_row_words_in_codec_states`). A word of any code is taken on the grid model of
+  56 bands, with that code's times (a row of 18..23 at a code above 78 sounding its own pulse only in
+  the next frame), and plays as no word on an earlier release's grid of fewer than 56 bands (its code's own L), in `PHIl[0]`
+  and in slot 37 (`test_untrusted_row_words`); the repeat loader gives a word of row 20 at codes 0, 40
+  and 119 its held form and clears one of row 28 (`test_r33_repeat_word_of_any_code`) and leaves a word
+  on an earlier release's grid of fewer than 56 bands as it stands, the word of that grid's own code (code 0,
+  nine bands) included (`test_r33_repeat_leaves_foreign_words`). Mutations checked to
+  fail them, in throwaway builds outside the repository (`test_subframe_synthesis`, and
+  `test_golden_pcm` where marked G; the test named is the one that fails first in the suite's
+  order): the slope 1.0 and 1.03, every single-row pulse one sample early and late, rows 24 and 25
+  with `mod` and `div` swapped, with a grid step of 11 and of 12 samples and a grid of 12 positions,
+  on the single law, row 23 on the grid law, the own and mid-frame masks swapped (G), the table
+  shifted by one row (G), one channel of row 21 flipped, alternation (G), a pulse played through
+  the neighbouring model too, a pulse cut at its model's point (G), a pulse ringing past its model's
+  window, the carried pulse dropped at the frame boundary (G), the voiced train through pulsed bands
+  (G), the reach 0 and 500 Hz (G), the word honoured in D-STAR's, P25's and ProVoice's renderings,
+  the repeat literal, the repeat's mid-frame pulse missing, the last frame's pulse played from
+  silence, a smoothed-voiced frame still pulsed (the waveform stream: its stored word, with words on
+  voiced models) (`test_waveform_through_pulsed_rows`); `mbe_advance_subframes()` not storing the
+  slot (`test_r33_rows_advance`); pulsed bands also playing noise (G;
+  `test_r33_pulsed_bands_play_no_noise` when the rows' tests run first, the pulsed state's data
+  paths in the suite's order); a word accepted on a model of another L, on an off-grid pitch, on a
+  model with a voiced band, and a neighbour of the stored word accepted (`test_untrusted_row_words`);
+  the repeat dropping the state (`test_r33_rows_decoder_word`); a repeat of rows 26..31 pulsed
+  (`test_r33_rows_repeat`); and, found surviving by the review and caught since, the harmonic-count
+  test dropped (`test_untrusted_row_words`, the grid pitch with another L), row 21 at code 41
+  ignored (`test_waveform_through_pulsed_rows`, every pair), the last model's pitch test dropped
+  (`test_untrusted_row_words`, the stored word an ulp off), the grid times computed in float
+  (`test_r33_pulse_times_by_bits`) and the pulsed magnitude's cap removed
+  (`test_r33_pulsed_magnitude_cap`); and the fix round's own two, the repeat loader acting on a word
+  on any model (`test_r33_repeat_leaves_foreign_words`) and the reader taking a held form of rows
+  26..31 (`test_untrusted_row_words`), the latter as the reader was before the fix (the range
+  bound back at 4855, the last value of the old form, and the row test of a held word removed): the
+  bound at 4087 and the row test each reject those values alone, so restoring the old bound alone,
+  or removing the row test alone, leaves the reader as it is and survives, an equivalent mutation
+  (removing the bound altogether was not run: it would accept 5120.0f as row 18 code 0 with a held
+  field of 2 and give out-of-range floats to the integer conversion); and the second fix round's
+  own, the loader testing voicing too (`test_r33_repeat_on_a_voiced_grid_model`), which the loader
+  acting on any model leaves passing (on the grid model it acts as the library does) and the
+  foreign-word test catches. The word accepted on a model with a voiced band passed the tests until
+  the case of a model voiced at harmonic 1 alone was added (`pulse_bands()` refuses a model with a
+  voiced band itself, so only a mid-frame model left unvoiced shows it). The shared pulsed state's
+  mutations (the voiced train through pulsed bands, the reach, pulsed bands playing noise) fail the
+  D-STAR and P25 tests first in the suite's order and the rows' tests when those run first. A scratch
+  harness outside the repository, built against the baseline's and the head's libraries in each of
+  the ten local configurations, compares D-STAR's, P25's, rate 33's and ProVoice's paths,
+  `mbe_synthesizeSpeechf()` and the three encoders byte for byte over streams whose caller states
+  hold reserved pitches, every mark, pulsed-row words and values in the slots, rate 33's as well as
+  the other paths' (rate 33's own stream holding no frame of rows 18..31; its first form gave rate
+  33's states no word and did not say so, which hid the repeat loader's defect) ([DVSI
+  parity](dvsi-parity.md#november-2026-rate-33s-pulsed-rows)).
+- DVSI's low band (`test_subframe_synthesis`, `test_unvoiced_subframes`, `test_params`, `test_p25_tones`;
+  [DVSI parity](dvsi-parity.md#dvsis-low-band)): the fixed third-order high-pass at 75 Hz against its
+  factored form in double, gain and phase within 2e-7 at every bin of the unvoiced transform and on a
+  sweep of harmonic frequencies, 1/sqrt(2) and 3 pi / 4 at 75 Hz, and every class of float by its bits
+  (`test_low_band_dvsi`): 0 for both at +0, -0, subnormals, negative values, -infinity and NaNs of
+  either sign, 1 and 0 at +infinity, a gain of 0 and the phase's limit 3 pi / 2 (to 1e-6) at FLT_MIN,
+  and far above the corner, from 75 kHz to FLT_MAX across the switch to the uncancelled form at 76.8
+  kHz, the phase against its series in 75 / f to 2e-7 of its value and the gain exactly 1; the
+  second-order filter's own tests unchanged; the unvoiced subframes under DVSI's filter with each
+  subframe's corner (160 and 190 Hz) against the equations, the bins under the corner zero after the
+  band's scale is taken from its whole power, a corner exactly at a bin's centre (62.5 and 187.5 Hz)
+  keeping that bin, which the float above it removes (each by more than four times the comparison's
+  tolerance), and bands above both corners playing the same bits cut and uncut
+  (`test_dvsi_subframes_match_equations`); the tracker's rule (`test_low_cut_tracker`, in D-STAR's,
+  P25's and rate 33's renderings, none in ProVoice's): 110 Hz on a fresh state and as the first
+  frame's corner, then fifteen kinds of model (fully voiced; a top, bottom or middle band unvoiced; a
+  band with no state; no voiced band; a tone mark; a silence mark on a fully voiced model; the AMBE
+  silence model fully voiced; the silence pitch with the other codec's harmonic count; a reserved
+  code with and without every band voiced; every band voiced at a subnormal and at an infinite pitch,
+  no pitch by the library's class), each moving it or not as the rule says in that rendering
+  and each advanced (`mbe_advance_subframes()`) storing what rendering stores, the stored corner the
+  tracker before capped at 200 Hz, the ceiling while a 252 Hz stream takes the tracker past 240 Hz and
+  the plateau coming down to 180 Hz, a caller's pitch keeping the tracker at 500 and 50 Hz; the range
+  and the silence models (`test_low_cut_range`: every pitch code of the three codecs, the pulsed rows'
+  grid and every D-STAR voicing included, decoding to 50 to 500 Hz; D-STAR's b0 124 at the silence
+  pitch with 14 harmonics, rate 33's b0 124 and 125 with 15 and the silence mark, and no voice code of
+  either at the silence pitch whatever its harmonic count); the knee (`test_low_cut_knee`); the cut's level (`test_low_cut_level`); the unvoiced
+  cut through the rendering (`test_low_cut_unvoiced_frame`); the slots as caller state
+  (`test_untrusted_low_cut`: 24 bit patterns in each slot, each playing and storing as the value it
+  reads as, and every value read, the bounds 50 and 500 (tracker), 50 and 200 (corner) among them,
+  playing otherwise than the value a rejected one falls back to; a state without the subframe mark and
+  one the TIA rendering wrote reading as a fresh one; ProVoice reading neither and storing 0 in both)
+  and moved between renderings (`test_low_cut_between_renderings`); through the public data paths,
+  one test per row of the table of frame kinds in [DVSI parity](dvsi-parity.md#dvsis-low-band), each
+  frame's stored tracker against the rule computed in the test on the model the frame renders (or the
+  tracker before, by bits, for one that holds it): D-STAR's voice, lost and repeat-limit frames, its
+  error-level mute, the resume, tone entry after an audible and an inaudible frame, tone tails
+  (`test_low_cut_dstar_path`), b0 124 and a reserved code that TIA-102.BABA's smoothing voices
+  throughout (shown first) left unvoiced by D-STAR's and holding the tracker, a fully voiced frame
+  under errors moving it, and a caller's silence mark on the history (`test_low_cut_dstar_smoothed`); P25's voice, mute, repeats,
+  reset model at five error rates, a reserved code voiced throughout and a caller's silence mark
+  (`test_low_cut_p25_path`) and its tone model (`test_tone_model`); rate 33's voice, silence, repeat,
+  mute and tone frames (`test_low_cut_r33_path`), one to three valid frames the error rate mutes, a
+  muted invalid frame after them and after a heard frame, tone entry at an ordinary and at a muting
+  error rate (`test_low_cut_r33_mutes`), a silence frame voiced throughout heard and muted, its repeat
+  and the fade after it, a pulsed row voiced throughout and a caller's silence mark
+  (`test_low_cut_r33_smoothed`, the review's reproductions among them); the table's conditional rows
+  on the histories that hold the tracker (`test_low_cut_conditional_rows`: D-STAR's tone entry and
+  single-tone tails after a frame with no voiced band, a caller's silence mark through D-STAR's fade
+  and muted repeat, rate 33's muted row-16 frames, a fade that drops a caller's mark, the lost frame
+  after a muted tone with the error rate still high, the repeat limit under a held tone); and caller
+  states of every float class of pitch at harmonic counts 1 and 56 playing finite samples
+  (`test_low_cut_caller_pitches`). The independent rendering of the waveform tests (`run_waveform()`)
+  renders the low band in its own arithmetic in all four subframe renderings (the filters from their
+  factors at the one float frequency the library forms, the cut at each model's corner, the knee at
+  that frequency) and carries the tracker as the library does, a float rounded once a frame; each
+  frame's stored tracker is checked as one step of the rule from the tracker the frame before left,
+  and its stored corner by bits. The tracker comparisons (`track_is()`) are bit for bit in the builds
+  where the test forms the step as the library does (`MID_PITCH_INEXACT` 0: dev-debug,
+  asan-ubsan-debug, notones-debug and the Debug build with SIMD), and elsewhere (dev-release and both
+  Clang LTO builds with fast-math, the Debug `-march=x86-64-v3` build, which fuses multiply-adds, and
+  both 32-bit builds, whose evaluation method is 2) the stored value must be the exact step rounded to
+  nearest, within half its spacing and 1e-7 of it, which a value one ulp off fails unless the
+  exact step lies within 1e-7 of a spacing from a tie (`TRACK_TIE_BAND`), where either float passes:
+  every compared step is checked for that, and none of the file's 741 steps lies there
+  (`test_low_cut_ties`, which also takes a case inside the band: T 110 Hz, pitch bits 0x3d8504c0, 3.9e-8
+  of a spacing from the tie); what that bound cannot catch is a step formed
+  otherwise that rounds to the same float on every frame of the streams (none found: the step formed
+  in float rather than double and the tracker an ulp off fail both in the Debug build and in the Debug
+  `-march=x86-64-v3` build, where the bound applies, and so does the pitch's class weakened to
+  "greater than zero"). Mutations, each failing a test (`test_subframe_synthesis` unless named; the table, run
+  in the Debug build, is in the change's report): the power 1 and 3; a Butterworth magnitude for the
+  knee; the ceiling removed or on the tracker; a first value of 100 and of 120; the rate halved and
+  doubled; the tracker moved by a frame with one band unvoiced, by one with no voiced band, by a tone
+  model, by a silence mark, by the AMBE silence model; the silence model told by its pitch alone, or
+  given to P25's rendering too; not moved by `mbe_advance_subframes()`; stepped twice; the corner read
+  after the frame's own step; the cut on the mid-frame model only, applied to ProVoice, to the TIA
+  rendering (`test_params`) or to the stored model; the third-order filter in ProVoice; the old filter
+  in rate 33's, P25's or D-STAR's rendering, or in P25's unvoiced bins alone; the last frame's own model
+  at this frame's corner and the mid-frame model at the last frame's; the stored tracker read without
+  its range or without the subframe mark; stored corners of exactly 50 and of exactly 200 Hz
+  rejected; the pulsed bands not cut; the tracker not kept in range, an ulp off or its step formed in float;
+  the pitch's class weakened to "greater than zero"; the unvoiced bins
+  scaled instead of zeroed, zeroed under 0.9 of the corner, the bin at the corner removed, the old
+  table in DVSI's bins, the new one in ProVoice's (`test_unvoiced_subframes`); the unvoiced cut on the
+  mid-frame subframe only; the filter's gain at +infinity, subnormals and NaNs taken as frequencies,
+  the phase formed directly far above the corner (`test_params`); the tones' start phase on the old
+  filter (`test_ambe2400_frame_types`, `test_ambe2450_frame_types`, `test_frame_paths`). No encoder
+  synthesizes a model, so a cut applied to the stored model changes no encoder's bits; it is caught by
+  the state the rendering returns.
+- Four rules of DVSI's P25 decoder, and the two of its pulse train (`test_params`,
+  `test_subframe_synthesis`, `test_frame_paths`, `test_p25_tones`, `test_p25_rendering_copies`; [DVSI
+  parity](dvsi-parity.md#november-2026-four-rules-of-dvsis-p25-decoder)): the pitch of every P25
+  code, all 208, by bit pattern against `2 pi floor(2^21 / (2 b0 + 79)) / 2^19` formed in the test in
+  double and rounded once, at or below eq 46 by less than a grid step, L pinned against a table of
+  the 208 harmonic counts and K from it, through the public decoder and the data path, ProVoice's
+  nominal pitch unchanged (`test_imbe_pitch_law`); the pulsed state's code tests on the grid
+  (`test_p25_code_tests_on_the_grid`); the onset columns' edges (`test_p25_onset_edges`: at least
+  5.97e-5 of a harmonic from a whole number at the grid pitch, 1.55e-4 at ProVoice's nominal one).
+  P25's mid-frame pitch (`test_p25_mid_pitch_pairs`) against the floored quadratic with the fitted
+  excess formed in the test from its statement (the mantissa by halving and doubling, not
+  `frexp()`) over every ordered pair of the 208 codes, each code against itself included, bit for bit
+  in every build, on the grid; on every pair D-STAR's and ProVoice's renderings the geometric mean
+  in float and rate 33's its own (the wave against the test's reference rounded once, by its bits
+  where the build's double arithmetic is the test's, within an ulp elsewhere; the geometric mean at
+  equal codes); its range: pitches that are no positive normal float (zero, negative zero, the
+  smallest and largest subnormals, both infinities, both NaNs, negative pitches) in either model
+  giving no pitch and no voiced band, the largest pair of equal floats whose fundamentals' product is
+  at most 2^64 giving the quadratic's pitch and the next none, two models at w0 2^70 none (the
+  review's pair, which the first form gave a pitch), pairs at `FLT_MAX` none, 2^70 with its inverse
+  the quadratic's pitch, a product of 2^-37 a pitch and one of 2^-40 none. The pulse train
+  (`test_p25_train_by_steps`, run first): from a stored phase of exactly 0, the phase after 12
+  frames at each of the 37 codes DVSI's pulse-train vectors hold long enough to read, in whole steps
+  of 2^-19 cycle, equal to `12 x 160 floor((n + M) / 2)` modulo a cycle and `floor((n + M) / 2) - n`
+  equal to DVSI's (pinned), rendered and advanced unrendered alike, any code that misses named on
+  stderr; codes 80 and 81, 53 and 54, 21 and 22 alternating, odd and even sums both met; an interval
+  off the grid (code 21's pitch an ulp up) and one across an octave (code 21 then 81, the second
+  marked as a tone model so that its own model stands at mid-frame) against the test's linear sweep
+  (`reference_advance()`) within 1e-7 cycle (the stored phase is a float) and not the floored
+  count; D-STAR's, rate 33's and ProVoice's renderings at 80 then 81 and at 80 then 81 marked as a
+  tone model (every end on the grid, the first sum odd: a floor would move the phase by 7.6e-5)
+  keeping their linear sweep. The phase source (`test_p25_phase_source`): a P25 own model's phases
+  against the library's kernel run in the test on `log2Ml` plus `-log2(MBE_UNVOICED_MAGNITUDE_FACTOR /
+  sqrt(w0))` on the bands held as unvoiced, a voiced band and a band with no state as decoded;
+  compared by bits where the library is built without fast-math (dev-debug, asan-ubsan-debug,
+  notones-debug, the SIMD and `x86-64-v3` Debug builds and both 32-bit builds) and within 1e-6 rad
+  where it is built with it (dev-release and the two Clang LTO builds), where the tolerance would not
+  catch a step formed in float instead of double; the order of the step and the floor: an unvoiced
+  band at -20.1 (b0 140) that the step lifts across the floor, against the same band floored first
+  (it differs), one at -40 that stays under, and a NaN, a negative NaN and both infinities, in an
+  unvoiced and in a voiced band, entering at the floor exactly; the tail following an unvoiced band
+  L; the other renderings' own models the plain kernel's; the step's response at each distance from
+  the voicing boundary; the mid-frame envelope; a tone model as the decoder plays one (DTMF 1, b0 53,
+  harmonics 4 and 7) read as decoded, and the same structure on b0 140 with code 53's word and with
+  the review's word `0x01ff0704`, the mark without the word, other harmonics, another flag and
+  another band sounding read as speech. The tone model's test through the public paths
+  (`test_p25_tone_model_forgeries`): a stream plays a real DTMF 1 frame, quantized by the IMBE
+  encoder's quantizer (the played levels about 201.638 and 201.304), and then a voiced b0 80 frame; each of 23 forgeries of its last frame (the review's, a code with no rows,
+  a row of another code, harmonics no row has, the pitch an ulp off, another code's L, another code's
+  K, L one less with K kept (21 -> 20), another magnitude at 1e-3, another at -0, a tone harmonic
+  unvoiced, voiced at 0 and at a NaN, both tone harmonics at 0 and at -0 (in the droops' ratio, so
+  that only the levels' positivity refuses them), the two levels 1 and 100, their ratio off the
+  player's by 1e-3 and by 2e-6 (outside the 2^-20 allowed), a `log2Ml` a NaN, +infinity and
+  -infinity, the mark alone, the word alone, the mark alone on a speech model, a harmonic the word does
+  not name voiced) plays exactly as the same history without mark and word, the next frame's mid-frame
+  model in P25's rendering the one after that history, not its own,
+  samples and all three returned states, through the P25 data path, ProVoice's frame entry point and
+  the P25 data path with ProVoice's flag, and D-STAR's and rate 33's data paths (their own words
+  kept); the real state, the ratio off by 2e-7 (inside 2^-20) and a `log2Ml` at the smallest
+  subnormal (finite) act in P25's alone, and differ from the history without them. The tone's levels
+  decided where it is taken (`test_tone_levels_decided_once`, `test_p25_tones`): a repeat of a played
+  DTMF 1 history whose tone magnitudes a caller set to `FLT_MIN`, the others 0, would be played at
+  subnormal levels; it plays as the same history with the word cleared, samples and all three states
+  alike but for the word, unmarked. A call-progress tone taken on its stored values
+  (`test_untrusted_call_progress_states`): the review's inputs through the repeat path, each playing as
+  the same history without its word, sample for sample (a ring history at code 186 with harmonic 6 at
+  bits `0x0186f74d`, under 2^-20; FLT_MAX at harmonic 6; a dial history at 2^34 and 2^-120, levels 10
+  and 20 with `log2Ml[1]` a NaN, harmonic 5's own voicing cleared in a band the word reads voiced,
+  harmonic 4's voicing 2, harmonic 9 at -0 (the take test's +0 is by bit pattern), other magnitudes
+  of -0.2, the tone at 2^20 with harmonic 9 at 2^20 and an ulp; the same at 2^20 itself and the plain
+  levels 10 and 20 playing the tone), and a genuine dial model with its levels replaced by `FLT_MIN`
+  and `FLT_MAX` no tone model, the next frame as after the same state unmarked. A decode's own
+  call-progress word past the stored range (`test_decoded_progress_word_past_the_range`): three clean
+  frames from an initialised state decode on the third to the word `0x015c0504` (code 92's row,
+  harmonics 4 and 5) with tone magnitudes over 2^20; the frame is unmarked, no tone model, and a
+  repeat of its history plays sample for sample as the same history with the word cleared. Production
+  calls the checks need run outside `assert()` (`require()`). The levels across the stored range (`test_progress_levels_ladder`): each
+  call-progress row with two different magnitudes from a ladder 2^-21, 2^-20, 2^-19, 2^-5, 1, 2^7, 2^19,
+  2^20, 2^21 (each against the rung three on), every other magnitude 0, `log2Ml` 0, -2 and -4 (no
+  quiet-frame gain, an intermediate one, its floor): taken exactly when both lie in [2^-20, 2^20]
+  (60 taken, 48 refused), every model left marked accepted by the predicate as the frame played and
+  as the next frame's previous model, whose own model then stands at mid-frame. The one-amplitude rows
+  (`test_one_amplitude_rows_keep_the_mark`): every one at tone magnitudes 2^-126, 2^-100, 1, 2^60 and
+  2^126, `log2Ml` -4 and 0, every model left marked accepted (928 taken, 232 refused: 2^-126 in every
+  row, whose level is subnormal). The current model's marks after a tone model
+  (`test_current_marks_after_tone_model`): `MBE_FRAME_MARK_PREVIOUS_HELD`, `PITCH_ABSENT`,
+  `PITCH_CARRIES` and `TONE` on a b0 25 frame after a DTMF 1 tone model, in P25's rendering its own
+  model at mid-frame and the samples, pulse state and generator those with no mark; in D-STAR's, rate
+  33's and ProVoice's renderings the mid-frame model as before (the hold holding the tone model, `TONE`
+  the frame's own, the others the ordinary model, as after the same model unmarked) and their samples
+  and generator those after the same model with its mark and word cleared; the frame after (a voiced
+  code-80 frame): the frame with no voiced band stores an empty train after a tone model, so after
+  `PREVIOUS_HELD`, `PITCH_ABSENT` and `TONE` it plays as after the unmarked frame and after
+  `PITCH_CARRIES`, which carries the pitch, it differs. The frame after a tone model rendered and
+  advanced (`assert_advance_as_render()`): from the state the data path hands the synthesis (the
+  frame's model as rendered, everything the synthesis writes cleared, the generator where the frame
+  before left it), rendering and advancing leave the same train, slots, phases and generator, and
+  those the data path left. The waveform reference (`test_waveform_through_changes`) takes the frame
+  after a tone model's mid-frame model from its own rendered model, voicing by its own 500 Hz columns
+  and magnitudes, in its own arithmetic (halving the library's post-tone mid-frame magnitudes fails
+  it), with a dial-tone model at code 141 of its row's group followed by voice and by a frame at code
+  80's pitch voiced in its first six harmonics. The own models by columns
+  (`test_p25_own_columns`): at every code, with the voicing ending after, starting at and lying only
+  at each harmonic, against the reading formed in the test, its own models built in the test
+  (`reference_own_model()`, not the library's) and its magnitudes moved across the factor rounded to
+  float, as the library forms it, compared by bits without fast-math and within 4e-7 with it (up to
+  2.05e-7 seen in dev-release; there a factor formed in double would pass); the forged structure on b0 60 read by the columns. P25's
+  copies of the shared code (`test_p25_rendering_copies`, which compiles `src/core/mbe_subframe.c`'s
+  static functions into the test): over every ordered pair of the 208 codes, each with one of 64
+  pairs of eight voicing classes, the copies give what the shared code gives where P25's rules do not
+  apply, band states exactly and floats by their bits (in the 32-bit Release build, where the two
+  bodies round apart under x87 excess precision, within 1e-5 with both values finite by their bits,
+  1.34e-6 the largest seen) (43,264 pairs, about 1.36 million mid-frame bands by the columns, 676
+  fills under the rule); the test compiles the file into its own translation unit with the test's
+  flags, so in a library built with fast-math it compares the two bodies as those flags compile them,
+  not the library's object, and the static analyzers see it whole (the models' harmonic counts
+  bounded before the copies are called). Fast-math applied to the tests themselves through
+  `CMAKE_C_FLAGS` on x87 (`-m32 -mfpmath=387 -ffast-math`) is not a supported test configuration (the
+  project's builds put fast-math on the library alone); there this test's phases differ by up to
+  7.89e-5 of the larger of 1 and their value, against its 1e-5 limit, because the mid-frame phase is
+  formed from differences of log2 amplitudes, which carry a last-place difference between the two
+  bodies into the phase, while pitch, band count and voicing agree. `test_ambe2400_tone_train` and
+  `test_ambe2400_tone_exit` pass there since their oracle rounds the pitch law to float where it
+  stores it. The same test runs the floored train's grid test
+  (`p25_grid_steps()`) on every point of the grid, 1 to 2^18 steps with the Nyquist point, each with
+  its canonical float giving its count, and on both floats beside each, which fail; and the phase a
+  floored interval stores at a whole cycle, tested as stored (6553 steps from 48 2^-19 - 2^-56 reach
+  1 - 2^-56 cycle, which leaves exactly 0, and the octave step to 3276 after it launches its pulse at
+  sample 80; with the phase tested unrounded the 32-bit Release build stores 1.0 and fails). Its
+  comparator fails an infinity or a NaN in either mode, its own bits included, and +0 against -0 in
+  the exact mode (`check_comparator()`). The independent rendering of the waveform tests (`run_waveform()`) takes P25's
+  mid-frame pitch with the excess, the train's floored means, its phase inputs and its own models'
+  voicing from its own arithmetic (`reference_p25_mid_pitch()`, `reference_advance()`,
+  `reference_phase_input()`, `reference_own_model()`, `reference_own_voicing()`), over a stream that
+  now holds runs of frames at code pitches (80, 81, 53, 54; at the level of the frames before them:
+  the tolerance is absolute, and at amplitude 16 a fully voiced frame of 27 harmonics differs by up
+  to 0.055 of a sample's 100 or more with or without the floors). The train's ownership of its
+  pulses (`test_p25_train_ownership`): the review's stream (codes 172, 65 and 203, every band voiced,
+  through `mbe_processImbe4400Dataf()` from a fresh state: the third frame's stored times hold no
+  duplicate) and its second reproduction (code 7, the stored phase `0x1.afp-5f`, then code 52);
+  chains of floored frames over neighbouring codes from nine stored phases (0; 0.25 and 2^-18, on the
+  grid; 2^-19 + 2^-30, 2^-11 of a step past a grid point; the smallest subnormal; 2^-100; 1 - 2^-24,
+  31/32 of a step past one; two floats 0.516 and 0.047 of a step past one), the test's reference
+  restarting each frame from the phase the library stored, so that it checks each interval's
+  ownership for the phase presented to it, not a chain's exact count, each frame's stored pulses equal to the test's own count of the whole numbers crossed
+  (`count_crossings()`, one by one in integers), no two stored times nearer than half the shortest
+  period, and rendering and `mbe_advance_subframes()` ending alike (count, times and phase by bits);
+  the grid's last point (262143 then 262144 steps from phase 0 leaves 524208 steps); the octave
+  brackets on the whole numbers: 8736 then 5460 (exactly 8/5) from phase 0.25 floored, the nearest
+  pairs on both sides of all four edges, and each edge exactly at 40 pairs, among them pairs whose
+  floats' ratio a float test would put inside the bracket.
+  Mutations (the third fix round's list, 61, each applied to the head in a copy, the six tests
+  `test_params`, `test_subframe_synthesis`, `test_frame_paths`, `test_p25_tones`, `test_golden_pcm`
+  and `test_p25_rendering_copies` built in Debug and run, but the phase stored unrounded, built as
+  the 32-bit Release build, the only kind that shows it; on `e42a5a1`, the last commit that changes
+  the library or a test, all 61 fail a test, the first-failing assertion of each in
+  `build/mut/mutations4-final.log` outside the repository; the second round's 59 failed on
+  `ecb78d0` and `5369c52` too): the tone taken on its decoded magnitudes alone, without the levels'
+  normality (`test_p25_tones`); the phase stored unrounded (`test_p25_rendering_copies`); the grid 2^-18 and rounding in place of the floor; the mid-frame value rounded,
+  unfloored, in float, with no excess (fails at b0 51, 53, 75, 80, 94, 95, 164), with its constant
+  only (53, 75, 94), with twice the excess, with nodes 1, 1.4 and 2, only where the pitches differ, in
+  ProVoice's, D-STAR's (also `test_golden_pcm`) or rate 33's rendering (also `test_params`), with no
+  range check and with a range of 2^128; the train's mean unfloored, rounded up, floored only at equal
+  codes, left out, in ProVoice's, D-STAR's or rate 33's rendering, across an octave and for pitches off
+  the grid; the pulses owned by the rounded time (the first form); the grid's bound tested before n
+  (refusing 262144) and after it; the octave decided on the two floats' ratio, and each bracket's edge
+  taken inside (down and up); the phase step with its sign reversed, on voiced bands, on bands whose
+  log2Ml is not finite, left out of the mid-frame envelope, and leaking into ProVoice's, D-STAR's
+  (also `test_golden_pcm`) or rate 33's own phases with the column dispatcher untouched (phase only);
+  the last frame's own model read by the bands; the reach 0 and 500 Hz; the first edge 500 Hz; a
+  turned band keeping its magnitude; the unvoiced factor formed in double; P25's copy of the column
+  test with a reach a hertz longer and of the filler with one magnitude moved
+  (`test_p25_rendering_copies`); the tone model's test by structure alone, without the row, without
+  the pitch, without L, without K, without the zero magnitudes, without the positive tone magnitudes,
+  without the levels' ratio, with a ratio tolerance of 1e-5, with the ratio taken without the droops,
+  without the finite `log2Ml`, with a finite test that lets infinities through, without the mark and
+  without the flag. In the first fix round's list (46), five survived the tests as first written (the
+  train in ProVoice's, D-STAR's and rate 33's renderings, across an octave, and the tone magnitudes'
+  positivity; `build/mut/mutations2-first.log`); in this round's first run two more did (an octave
+  bracket's upper edge taken inside, which an exact 3/5 with an even sum cannot show, and the tone
+  magnitudes' positivity again, which the levels' ratio had come to cover) and one edit no longer
+  applied to the code (the unfloored mean, then re-aimed; `build/mut/mutations3-edb277f.log`), and the
+  tests were strengthened before the run above.
+  The differential harness (outside the repository, `build/harness/pd_diff2.c`, built against the
+  baseline's library and the head's in the ten local configurations) enumerates rather than draws:
+  the pitch every D-STAR code (0 to 127) and every rate-33 code at every V/UV row (0 to 31) decodes
+  to; caller states forged on every pitch of a list of 1,004 (D-STAR's 124 decoded pitches, P25's 208
+  in three forms, the old law's, the grid's and eq 46's nominal, rate 33's 120 at row 16 and 120 on
+  the band grid at row 18, and 16 extreme float classes: zeros, subnormals, `FLT_MIN`, `FLT_MAX`,
+  infinities, NaNs, a negative, pi, 2^31, 2^70, 2^-32, 1) crossed with each of 12 voicing classes
+  (none, all, a low region, alternate bands, a lone harmonic, the top only, the isolated last band,
+  states 2, -1 and 7 among voiced and unvoiced bands, a tone structure, the ends); on each such state
+  one of 24 mark-or-word cases (every mark, values that are none, pulsed-row words, tone words real
+  and forged with the tone structure, the review's word, other words in `Vl[0]`), one of 12
+  log-magnitude classes in `log2Ml` (NaN, infinities, -20.1, -40, 1e30, `FLT_MAX`, subnormal, zeros),
+  one of 7 magnitude classes in one `Ml` (none, NaN, +infinity, 1e30, `FLT_MAX`, subnormal, -0), one
+  of 9 slot cases in slots 34, 35, 37 to 39 and 95 and one validity count in slot 36 (-11 to 3), each
+  in its own field; a forged state on every frame of every stream, put into one of the three slots
+  before one frame of each of 23 paths (the D-STAR, P25 and rate-33 data paths, float and short;
+  D-STAR's, rate 33's and P25's frame paths, hard and soft, float and short; ProVoice's four frame
+  paths and the P25 data path with its flag), the frames enumerating each path's codes (rate 33's
+  every b0 at every row, ordinary voice frames of rows 18 to 31 included) with their other bits from
+  a fixed sequence and the error counts and flags enumerated; the decode-only frame entry points,
+  D-STAR DV packing, `mbe_classifyAmbe2450Frame()`, the tone, silence and comfort-noise synthesizers,
+  `mbe_spectralAmpEnhance()`, `mbe_applyAdaptiveSmoothing()`, `mbe_useLastMbeParms()`,
+  `mbe_synthesizeSpeechf()` and `mbe_synthesizeSpeech()`, the three encoders through their float,
+  short and frame entry points over forged histories, and TETRA (`mbe_tetraDecodeFrame()` over 6,000
+  frames with bad-frame patterns and a reset); every byte of all three returned states hashed after
+  every frame, no slot zeroed. It prints its own coverage, by factor assignment: `COVERAGE forged
+  states 12048 (every frame of every stream), pitches 1004, pairs reached: vm 288/288 vl 144/144 vs
+  108/108 ml 288/288 ms 216/216 ls 108/108 mmc 168/168; pitch x voicing 12048/12048; 1504 states take
+  a tone structure over their voicing class` (v voicing, m mark, l log class, s slot case, mc
+  magnitude class); and as the forged states hold them, after mark cases 19 to 21 write the tone
+  structure (class 10's bands, harmonics 4 and 7 at 120) over the voicing class: `COVERAGE as held
+  (after the tone structure's overwrite): avm 255/288 avl 144/144 avs 108/108; distinct (pitch
+  index, Vl[1..56]) 10176 of 12048 states; the 23 decoder streams forge every index on every frame;
+  the TIA rendering (mbe_synthesizeSpeechf()) forges every second index, the encoders' histories
+  every seventh of their 2,000 frames, the public helpers one index a frame`. So 33 mark-by-voicing
+  pairs are not reached (the three tone-structure marks with the other 11 voicing classes), and
+  10,176 distinct pairs of pitch and voicing are, not 12,048 (classes coincide at some harmonic
+  counts). ProVoice entered from the states the D-STAR and rate-33 streams leave, with the low cut's
+  slots changed in all three, plays the same samples for 200 frames, and every byte of the returned
+  states is compared after every frame: `prev_mp.noiseOverlap[38]` and `[39]` differ after the first
+  frame (they keep the values they entered with), and from the second frame on the states are
+  equal; the baseline (`f725a66`) and the branch below (`1e531f8`) do the same, so
+  it is the branch point's behaviour, not this change set's. Built against the branch below's head
+  `1e531f8` and the merged head `ecb78d0`, again against `5369c52` (the tone predicate's structure
+  loop moved into a helper), each time with every PROTECTED line (4,252, the two coverage lines and
+  the ProVoice lines among them) the same in each of the ten local configurations; and, in its
+  present form (three coverage lines), against `c18d306`, the last commit that changes the library
+  or a test (the third review's fixes in), in the ten configurations: every PROTECTED line (4,253)
+  the same in each, and only P25's lines change (215: the 208 decoded pitches, its six streams and
+  the IMBE encoder's `cur_mp`), P25's lines in the dev-debug build those of the head before the
+  merge. In the second fix round each library edit was first run against the commit before it, every
+  line the same: the pulses' ownership (`e249b64` against `f24ed64`, the first form of the harness)
+  in the 32-bit Release and GCC fast-math LTO builds, the analyzers' zeroed arrays (`edb277f`
+  against `e249b64`) in those and the Clang LTO build. What it leaves out: MSVC
+  and macOS builds, concurrent threads, caller states outside these classes, and combinations beyond
+  the pairs crossed (no triple of factors is enumerated in full).
+  Valgrind (memcheck, full leak check, the merged head's dev-debug build) on `test_params`,
+  `test_p25_tones`, `test_frame_paths`, `test_subframe_synthesis`, `test_p25_rendering_copies`,
+  `test_golden_pcm` and `test_ambe_block_lengths`: no invalid access, no uninitialised read, nothing
+  definitely or indirectly lost; the five tests that synthesize through the library report two
+  blocks "possibly lost" (1,095 and 4,167 bytes) and two still reachable (144 and 2,752 bytes), all
+  the thread-local transform plan's (`mbe_fft_plan_alloc()`, which a thread keeps until it exits),
+  which valgrind counts as two errors; a Debug build of the branch below (`1e531f8`) shows the same
+  four blocks in `test_params` and `test_subframe_synthesis`. On `c18d306` (`test_p25_tones` again on
+  `e42a5a1`) the tests this round
+  changed (`test_p25_tones`, `test_p25_rendering_copies`, `test_subframe_synthesis`) show the same:
+  no invalid access or uninitialised read, the same two possibly-lost blocks in the two that
+  synthesize through the library, none in the copies test.
+  Preflights: `tools/preflight_ci.sh` and `tools/quality_preflight.sh`, both with `--base 1e531f8`
+  (the branch below as merged), pass on `5369c52` (their first run, on `0e08319`, failed Lizard's
+  complexity limit on the tone predicate, 16, and IWYU on the copies test's include of `mbe_math.h`;
+  `5369c52` fixes both); and again on `e42a5a1`, after the third review's fixes (their first run
+  there, on `c18d306`, failed clang-tidy and scan-build on the tone test's floating-point loop
+  counter, which `e42a5a1` replaces with an integer rung). The quality preflight's Gitleaks scan again covered no commit (`0 commits
+  scanned`, `scanned ~0 bytes`: the container cannot resolve a linked worktree's Git directory, and
+  the job reports success). Instead the pinned image (`tools/ci-dependency-pins.env`) with the
+  repository's `.gitleaks.toml` scanned `f725a66..HEAD` in a clone of the branch outside the
+  worktree (`build/scripts/secretscan.sh`, its log `build/secretscan.log`, both outside the
+  repository): at `0e08319` the range held 45 commits by `git rev-list --count`, two of them merges
+  (`ecb78d0`, and `b88c102` of the branch below), and the scanner reported `43 commits scanned`, no
+  leaks; the commits after it are scanned the same way before the branch is handed over.
+- P25's quiet frames (`test_p25_quiet_frames`, `test_frame_paths`, `test_golden_pcm`,
+  `test_imbe7200_encoder`; [DVSI parity](dvsi-parity.md#p25-quiet-frames)): the gain function
+  against the test's own arithmetic (`QUIET_K`, `QUIET_X0`, `QUIET_FLOOR`, the documented constants,
+  each step a stored binary64 operation as the library's, the same bound on `|log2Ml|`), by its bits in
+  every build: exactly 1 at and above the knee and for +FLT_MAX, the floats on either side of -1.73,
+  the slope at -2.0 and -2.4, the floor (1/4 exactly) from two floats under the lower knee down (-2.9,
+  -2.842205, -10, -2^20), no gain beyond 2^20 in every band (the float beyond -2^20, -1e30, -FLT_MAX)
+  and the bound's two sides in one band (2^20 and the float under it take the gain, the float over it
+  none, with either sign), no gain for L 0, -1 and 57 and a gain for 1 and 56, no gain (1 exactly) for a
+  NaN of either sign or an infinity in any of the 56 harmonics (336 states) and the test's gain for
+  zeros of either sign, subnormals, FLT_MIN, +-FLT_MAX and +-1e30 in any harmonic (504; the last four
+  beyond the bound), the slots past L (NaN) not read, monotone and continuous across both knees over
+  4,000 float neighbours each; the arithmetic's edge cases with expected values written as bit patterns
+  computed outside the test (Python's binary64, glibc's `exp2()`; the four gains that are `exp2()` results
+  between the knees by their bits with glibc and `FLT_EVAL_METHOD` 0, within one last place elsewhere,
+  their margins from the rounding midpoint 0.051, 0.313, 0.462 and 0.353 of a place): the mean exactly on the knee (L 4,
+  and L 51 where the reordered form K S / L - K X0 is -2^-51), the doubles beside it (no gain;
+  0x1.ffffffffffffdp-1), L 55 at -99/55, two cancelling histories beyond the bound (2^58, -23, -2^58,
+  and the second review's 2^58, 32 + 2^-12, -2^58, -23, which x87 summed to another value than binary64)
+  giving exactly 1 at the helper and through a public repeat (the rendered magnitudes equal those of
+  the flat 0 history by their bits, and differ from those of the flat -3.2 one), a history within the
+  bound whose binary64 sum loses a term an extended register keeps (2^20, -2^-40, -2^20 and seven
+  -3.2: 0x1.0b2ad7ecc9836p-1, against ...9614p-1 from an extended sum), DVSI's `dtmf` frame
+  3185 as decoded (0x1.32d283f8e55f5p-2; the 32-bit x87 builds give ...f6p-2), the product (Ml 0x1.4affa2p+0
+  times 0x1.2e561292a499p-1: 0x1.86e8dcp-1, where one rounding of the exact product gives
+  0x1.86e8dap-1), and a mean of -2^20 raising no underflow, overflow or invalid exception (FE_INEXACT is
+  not checked: the mean's and the exponent's roundings may raise it); P25's data path against a replica that
+  renders the model the data path committed with the library's enhancement, smoothing and synthesizer
+  and the test's gain in between: quiet frames at the lowest gain index and across the curve, with and
+  without voiced bands, and loud ones (the rendered magnitudes and samples by their bits where
+  `QUIET_EXACT`, which holds in the builds without fast-math and with `FLT_EVAL_METHOD` 0; elsewhere each
+  magnitude finite and within two float steps of the same sign (where a forged history repeated holds a
+  non-finite magnitude, a non-finite rendered magnitude must be the same bit pattern in both), and each
+  sample finite and within 1e-5 of the larger of the two frames' peaks; loud frames and frames of no gain by their bits in every
+  build), every band g times its unscaled magnitude, the history the public decoder's model, unscaled;
+  lost frames (repeats 1 to 3 rendering the stored model's magnitudes bit for bit as the frame they
+  repeat did, the 4th muted, the reset model after it unscaled); a frame the error rate mutes leaving
+  the rendered case's state, every field by its bits but `previousUw` (advancing leaves none) and the
+  muting threshold (the replica raises it to render), where `QUIET_EXACT`, and elsewhere its magnitudes
+  (within the tolerance) and its voicing only; smoothing that voices a harmonic of a quiet frame; the
+  returned `cur_mp` equal to the rendered model in `prev_mp_enhanced`; a scaled frame the error rate
+  mutes playing the P25 mute noise (the thread's generator seeded alike); a tone model at its own level;
+  forged tone states through a repeat (the real word, no word, another code's word, the flag alone, the
+  TONE mark alone, impossible levels, non-finite, subnormal and negative-zero magnitudes and log2
+  magnitudes): no gain exactly when the frame plays a tone model, otherwise the gain of its mean;
+  ProVoice with its flag and through its own frame entry points (float and 16-bit) on quiet, lost and
+  muted frames, as without the gain, the samples and every state field compared, muted frames included
+  (the comfort-noise generator seeded alike); caller states with non-finite, subnormal and huge
+  `log2Ml`, -2^20, NaN past L and L 0 and 57 (finite samples; no gain beyond 2^20, the floor at -2^20);
+  and `mbe_synthesizeSpeechf()` playing a quiet model as the same model with `log2Ml` 0.
+  `test_frame_paths` checks each P25 16-bit entry point against the rounding to nearest of its float
+  twin and each ProVoice one against the truncation of its float twin, sample for sample, and P25's
+  data, hard-frame and soft-frame paths, with and without a result pointer, on a stream of four voice
+  frames and four lost ones (three repeats, the 4th muted), each 16-bit sample the rounding of its float
+  twin's, the repeats and the muted frame each holding samples that rounding and truncation tell apart.
+  `test_golden_pcm` holds three P25 sequences: loud at the base's float hashes (`0724a02`'s since the
+  merge onto the P25 decoder; its int16 hash the rounding of those), quiet at hashes of its own,
+  quiet-as-ProVoice at the base's, and since P25's tone path a fourth, `imbe-tone` (quiet voice, eight
+  dial-tone frames at code 141 of the dial row's group under a quiet-frame gain of about 0.53, then
+  voice). The P25 loud, quiet and tone sequences are exact only under glibc (they render through the
+  platform's single-precision libm) and with a measured evaluation method (the declared
+  `FLT_EVAL_METHOD` and two probes on volatile operands agreeing): 0 the standard hashes, 2 (x87, the
+  32-bit Debug build) the loud sequence's own 16-bit hash, anything else (-1: GCC's `-mfpmath=sse,387`,
+  MSVC's `/fp:fast`) no exact hash, the sanity bounds only; ProVoice's sequence keeps its conditions. The IMBE encoder's quiet-tone test checks, each with
+  a finite result, the level of the models it sent (read from their decoded parameters, calibrated on a
+  loud voice) within 3 dB of the input, and the decoded level within 2 dB of the input less the loss the
+  test's own copy of the rule predicts from the decoded means; at -33.468, -53.468 and -73.468 dBFS it
+  measures the decode 7.793, 11.383 and 11.165 dB under the input, where the rule predicts 8.693,
+  12.041 and 12.041 dB. Mutations, each failing a named test (a scratch list outside the repository,
+  each applied to a copy of the tree, built Debug and the whole suite run), 34 of 34 on the merged code: the gain applied
+  to `log2Ml`; to the history (`prev_mp`); in ProVoice; in the public synthesizer; to voiced bands only;
+  to unvoiced bands only; read from the enhanced magnitudes; from the rms instead of the mean; applied
+  twice on a repeat; applied to a tone model; no floor; the floor at -1.90; K at 1.74; X0 at -1.70; the
+  clamp at 0 removed; a non-finite mean passed to `exp2()`; the gain after the mute decision; before
+  adaptive smoothing; the product formed in float; the harmonic-count check removed; the bound and
+  finiteness test removed; the scaled path taken at the knee itself; the clamp after `exp2()`; the
+  caller's `cur_mp` magnitudes restored after the scaled model is copied to `prev_mp_enhanced`; a scaled
+  frame's mute silenced; the sum in an extended register (`long double`); the knee decided on the
+  reordered product; the product rounded once from an extended product; no bound (only non-finite
+  values refused): all failing `test_p25_quiet_frames`; P25 keeping truncation and ProVoice rounding:
+  both failing `test_frame_paths` and `test_golden_pcm`; P25 truncating only on muted frames, and only
+  on repeated ones: both failing `test_frame_paths`; a tone `imbe4400_take_tone()` refuses exempted from
+  the gain as a tone model would be (since the merge onto the P25 decoder, whose predicate decides a tone
+  model): failing `test_p25_quiet_frames`.
+- D-STAR's gain table (`test_dstar_gain_table`, `test_ambe2400_encoder`, `test_params`, `test_golden_pcm`;
+  [DVSI parity](dvsi-parity.md#d-star-gain)): the 32 even entries of `AmbePlusDg` pinned by bit pattern
+  to the test's copy of the values the library has always had, each a multiple of 1/4096 to six
+  decimals; the 32 odd entries pinned by bit pattern to the six-decimal literals and each within the
+  float rounding of both literals (half a float step of each) of the even entry before plus 0.068; the
+  64 entries strictly increasing (entry 63 above 62). gamma for all 64 values of the field through
+  `mbe_decodeAmbe2400Parms()` on a constructed voice frame (pitch code 30) after two histories (gamma(-1)
+  -2 and 10.6), by bit pattern against `2 Dg[b2] - 0.09` formed from the test's own copy of the table
+  (one float product, exact, and one float sum, stored), equal in all ten local configurations. The encoder: its table (`mbe_ambe2400_enc_tables()`)
+  equal to the test's entry by entry; the shared gain quantizer (`ambe_enc_quantize_gain()`) at each of the
+  64 new levels and each of the 64 old ones (128 targets, a frame of 20 harmonics), sending the index
+  nearest by the test's copy of the new levels and playing that level by bit pattern; at the new levels of
+  entries 3, 5, 61 and 63 the old levels would send 2, 4, 60 and 62 (found by enumeration: entry 61's new
+  level, 5.139777, lies 0.068 from entry 60 and 0.086426 from the old entry 61), and the two tables'
+  levels differ at all 32 odd indices; and the public encoder over a 400-frame sweep of a 15-harmonic
+  voice at 150 Hz rising 60 dB, its bits decoded by the public decoder: gamma equal by bit pattern on
+  every frame and to `2 Dg[b2] - 0.09` of the index sent, and every odd index from 1 to 53 sent, each
+  required (27, alike in the ten local configurations; 55 to 63 lie above the sweep's top level). D-STAR's
+  own gain step, `mbe_ambe2400_enc_quantize_gain()` (the encoder's call, reached directly with a frame of
+  L harmonics at one log2 amplitude): its 0.5 log2 L table (`mbe_ambe2400_enc_half_log2()`) equal by bit
+  pattern to `0.5f * log2f(L)` and to the correctly rounded value for L 1 to 56; the review's private
+  input (L 21, gamma(-1) 0, `mean_a` `0x4107cc6c`) at 62 with its gamma by bit pattern; the four float
+  targets beside the 62/63 midpoint (two below, two above, found by stepping `mean_a` at L 21) on their
+  own sides; a target above the top level (`mean_a` 9) at 63, below the first (-5) at 0, `mean_a` 1e8 at
+  63 and a NaN at 0, each with its gamma by bit pattern, in all ten configurations; and, beside each of
+  the 63 midpoints at every L from 1 to 56 (65 `mean_a` floats each, 229,320 targets), the shared
+  quantizer's index equal to the pinned one where the build evaluates float arithmetic as written
+  (`FLT_EVAL_METHOD` 0, no `MBELIB_TEST_LIBRARY_FAST_MATH`: dev-debug, asan-ubsan-debug, notones-debug,
+  the SIMD and `-march=x86-64-v3` Debug builds) and only at the L where the platform's `0.5f * log2f(L)`,
+  which the shared quantizer reads, equals the table by bits (under glibc every L), counted and printed
+  elsewhere (0 of the 229,320 in eight of the ten local configurations; 3,450 in dev-release and 5,427 in
+  the 32-bit Release build, where the shared float loop rounds otherwise). Exact where: the table against the double `log2()` rounded to float by bits in every
+  build; against the platform's `log2f()` by bits under glibc (`__GLIBC__`), within one float step
+  elsewhere with the L that differ counted (MSVC's and macOS's libm are not run here); the pinned
+  decision's checks by bits in every build. The public encoder
+  on +-0.1 random-sign PCM (the review's generator, a 56-harmonic frame whose target lies 0.167 table units
+  above the 62/63 midpoint, by its `mean_a` read under gdb in dev-debug: well clear of any build's last-place
+  differences) sends 63 on frames 4 to 8 with gamma `2 Dg[63] - 0.09` by bit pattern, in all ten; the
+  review's public input (+-`0x3da26c50`, four frames), whose target lies within the builds' analysis
+  differences of the midpoint, is printed, not required (frame four 63 in eight of the ten local
+  configurations, 62 in dev-release and the 32-bit Release build). `test_ambe2400_encoder`'s quantizer check now finds every level distinct (index 63 is sent,
+  a gain above the top level clamps there) and its state parity (gamma by bit pattern among the fields)
+  holds with the new table; `test_params` checks the law through the public decoder from the table.
+  `test_golden_pcm`: the D-STAR sequence's hashes moved (f32 `0x5BE6D192` → `0xAC56DA08` scalar,
+  `0xECAEA43B` → `0x1D77E471` SSE2 and AVX2, s16 `0x57511F5A` → `0x5500FFE4`), checked under glibc 2.39
+  (an `ubuntu:24.04` container) for the three kernels; no other hash moved. Mutations, each failing a
+  named test (a scratch list outside the repository, each applied to a clean archive of the head, built
+  Debug and the whole suite run), 9 of 9, each failing `test_dstar_gain_table` and the others named:
+  index 63 never sent (replaced by 62 after the gain step, `gamma_q` from 62: the beside-midpoint, above-top,
+  1e8, agreement and public index-63 checks); the pinned decision removed (in Debug through the 1e8 rule
+  alone, the shared IEEE loop sending 21; in the 32-bit Release build through the review's input and a
+  target beside the midpoint; in Clang LTO through the 1e8 and NaN rules: the boundary checks themselves
+  can fail without the pin only where the shared loop rounds otherwise, x87 here); the
+  constant 0.060 and 0.075 (`test_golden_pcm`); the odd entries left as they were
+  (`test_ambe2400_encoder`, `test_golden_pcm`); only entry 63 changed (`test_golden_pcm`); the even
+  entries shifted by 1/4096 (`test_ambe2400_encoder`, `test_golden_pcm`); the gain offset -0.072
+  (`test_ambe2400_encoder`, `test_params`, `test_golden_pcm`); the encoder on a copy of the old table
+  with the decoder on the new (`test_ambe2400_encoder`, `test_ambe_block_lengths`).
+- untrusted magnitudes (`test_untrusted_magnitudes`, and in `test_p25_tones`
+  `test_tone_tests_see_untrusted_magnitudes`; [DVSI parity](dvsi-parity.md#untrusted-magnitudes)):
+  nine classes (a negative value, a quiet and a signalling NaN of either sign, both infinities, -0,
+  a negative subnormal), every value written and read with `memcpy` (a float copy in an x87 build
+  quiets a signalling NaN), at one harmonic, on every third, on all of them and in the review's dial
+  shape (`Ml[4]` 327680, `Ml[5]` 655360, every third other harmonic the class, the rest 0, `log2Ml`
+  -4). The pass itself, `mbe_clear_untrusted_magnitudes()`, by the stored bits right after it: every
+  class in `Ml[1..L]` at +0, +0, the least and the largest subnormal, FLT_MIN, 100, FLT_MAX, -0 and
+  every slot above L as written, a model of L 0, 57 or -1 untouched, a second pass a no-op. Each
+  codec's public data path (D-STAR, rate 33, P25, ProVoice) after three frames of random bits, every
+  class in all three states, replayed by a lost frame and the two frames after it: status, the whole
+  result and the samples by their bits as the zeroed twin's (no tolerance: both sides run the same
+  library in one build), the returned states by their bits but for slots of Ml that hold the caller's
+  value (a NaN class by its class alone) where the twin holds +0, which slots of each state hold it
+  pinned per codec, kind of class, extent and frame (144 replays), and the forgery changing the
+  stream's samples. A decoded infinity (a history `log2Ml[4]` of 65536, an all-zero P25 frame): finite
+  samples, the history keeping it, the model played +0. The enhancement on every class with
+  sentinels of the class above L (kept), a model of nothing but such values (all zero, -0 kept), and
+  a clean model through `mbe_spectralAmpEnhanceWithRm0()` bit for bit as through
+  `mbe_spectral_enhance()`, the energy too. The public synthesizer, float and 16-bit, every class in
+  the current model, the previous one, both and one model passed as both: finite samples and both
+  returned models as the zeroed twin's (-0 kept on both sides), 72 cases; 30 rejected calls (both
+  entry points, with and without an output buffer, a harmonic count of 0 or 57 in either model, either
+  model or both null, a valid pair without an output buffer) leave both models' bits as they were. The public adaptive smoothing on every class
+  and extent: the model as its twin's. A dial history with a negative or -0 off-tone magnitude plays
+  as speech, its zeroed twin the tone. Mutations, each built in Debug with `test_untrusted_magnitudes`,
+  `test_golden_pcm`, `test_frame_paths`, `test_p25_tones` and `test_adaptive_equations` run (the
+  function whose assertion fails in brackets): the pass removed from the enhancement and the pass after
+  the enhancement (`test_codec_paths`); negative values only, NaNs only, infinities kept, the absolute
+  value instead of 0, -0 written as +0, huge positive values written, all 56 slots scanned, signalling
+  NaNs let through, 100 written as 101 and positive subnormals erased (`test_the_pass`); the public
+  synthesizer's previous model not cleared and the smoothing's guard removed (`synth_case`), and the
+  synthesizer clearing before the core accepts the call and writing the current model on a call
+  without an output buffer (`test_public_synthesizer`); the comparison as
+  a float comparison (`!(m >= 0) || m > FLT_MAX`) survives in Debug, where the IEEE comparisons decide
+  alike, and fails in dev-release's configuration (`test_the_pass`); surviving by construction: the
+  pass after the cosines (the cosines read no magnitude) and an aliased model cleared a second time
+  (the pass is idempotent). No golden hash moved.
+- rate 33's gain cap (`test_ambe2450_gain_cap`, `test_ambe2450_encoder`; [DVSI
+  parity](dvsi-parity.md#rate-33-the-gain-cap)): through the public decoder, repeated frames at the top
+  gain index rise to 13.0 exactly (by bits) from the fifth frame and stay, the frames before it the
+  uncapped recursion `Dg[31] + 0.5 gamma(-1)` computed in the test in float, bit for bit; the frame
+  after a capped one decodes `Dg[k] + 6.5` (capped) for k 0, 5, 16 and 31, the test's own copy of the
+  levels; the boundary (a history of 30.0 with `Dg[0] = -2` gives exactly 13.0, kept; one float step
+  more gives 13 + 2^-20, capped to 13; one less 13 - 2^-20, kept); an untrusted history (+infinity,
+  1e30 and `FLT_MAX` capped to 13; a NaN staying a NaN; -infinity, -1e30 and -3 the uncapped sum); a
+  band-grid row (18) capped alike, and a silence frame (b0 124, V/UV row 16) from a history no decode
+  leaves (30); the played value pinned with the
+  test's own reference (`test_played_ceiling`: a frame whose sum lies between 13.0 and 13.125, from a
+  history of 12.4, plays its log2 magnitudes 13.0 less an uncapped frame's sum above that frame's, and
+  its magnitudes by 2 to that power, each error within 1e-4 by a comparison a NaN fails, in every
+  build, 6.2e-8 seen in the Debug build);
+  through the two data paths and the four frame paths (float and 16-bit, hard and soft), a stream of 16
+  frames at the top index holds 13.0 in its history and its next frame plays sample for sample as from
+  the same state with the history set by hand to the uncapped recursion's fixed point (13.748992),
+  both storing 13.0, and otherwise than from a history of 12.0. The encoder: its gain step equals the
+  shared quantizer's on 10,005 targets from histories at or under the edge (12.251009 printed, its two
+  float neighbours among them) and picks the nearest played level on 10,005 beyond it, against every
+  level the decoder plays; the review's frame of `lvl.pcm` (frame 24: history 13, target 12.819135)
+  sends 31 where the shared quantizer sends 30; a steady 100 Hz square wave of amplitude 2.18 holds
+  index 31 at 13.0 on every one of the 75 frames after it first reaches 13; the gain step's
+  `gamma_q` is the level the decoder plays for the index sent, by bits, on 3,222 gains from nine
+  histories (6 to 40, 12.0 under the edge, 20 among them); from a history of 40, where every index
+  plays 13, a frame of L 16 and gain 14 keeps its envelope and sends 0, and the public encoder's first
+  frame of a square wave of amplitude 8 sends the same b3 and b4 from histories of 30 and 40; mean_a of
+  +-2^60 at L 9 sends 31 and 0; at the last history whose top sum is exactly 13 (12.251008987426758,
+  L 16, mean_a 3.9394750595092773) the step is the shared one, index 2, and one history float above
+  it, at mean_a 3.9394755363464355, the exact tie between levels 1 and 2 sends 1 (ties low, not
+  continuity at a tie); an input at twice full scale drives index 31 (32 of 60 frames), the model
+  reaches 13.0 and then alternates between 13.0 and 12.277581, on 27 frames 13.0 and never more, every
+  frame is a voice frame, and encoder and decoder predict alike frame by frame (gamma, w0, L, log2Ml, Ml and
+  voicing by their bits). The encoders' reachable-history test asks rate 33's peak frame for a log2
+  magnitude of 29 (29.6 under the cap, 30.3 before), D-STAR's and IMBE's for 30 as before, and the low
+  cut's smoothed silence frame (`test_low_cut_r33_smoothed`) takes vector indices whose weakest band
+  still passes the voicing threshold at a gain of 13. No rate-33 golden sequence reaches a gain of 13
+  (its gain peaks at 10.14, the review's reading): no golden hash moved. Mutations, each built in Debug with
+  `test_ambe2450_gain_cap`, `test_ambe2450_encoder`, `test_ambe2450_frame_types`,
+  `test_dstar_gain_table` and `test_golden_pcm` run (the function whose assertion fails in brackets):
+  the cap removed and the cap on the played gain with the history uncapped (`test_recursion`; the
+  encoder test), the history capped but the played gain not and a played ceiling of 13.125 with 13.0
+  stored (`test_played_ceiling`), a cap of 12.5 (`test_recursion`; the encoder test;
+  `test_limit_mute_over_speech`) and of 13.5 (`test_recursion`; the encoder test), a NaN in harmonic
+  1 whenever the sum lies between 13 and 13.125 (`test_played_ceiling`; the encoder test, a frame
+  that is not a voice frame), and in the encoder's gain step (each caught by `test_gain_cap_step`,
+  some by `test_gain_cap_decision` too): the shared quantizer called where the cap is in reach, the
+  encoder's cap at 13.5, ties to the upper index, `gamma_q` left at the shared step's uncapped level
+  when the two choose one index, the floor fit against the uncapped lowest level (b3, b4 322, 95 from
+  a history of 30 and 87, 78 from 40), the cap's guard removed (index 1 at the edge, where the shared
+  step sends 2) and the ends not decided first (mean_a of 2^60 sends 0);
+  surviving, by construction: the comparison on the unrounded sum (in the Debug and the 32-bit Release
+  builds: a sum that rounds to 13.0f, exactly representable, gives 13.0f on either branch, so the two
+  forms store the same value), and a cap added to D-STAR's gain (absolute, at most 10.752, so no input
+  reaches it). A silence frame's gain (`test_silence_gain`, `test_silence_gain_aliased`,
+  `test_silence_gain_paths`): the sum, uncapped, from a history of 13.0 at b2 31 (13.374496) and from
+  12.4 (13.0745, a legal history whose sum passes 13), where a voice frame stores 13.0; from 0 and at
+  b2 16 the sum as before; one float above 13, 2 Dg[31], +infinity, 1e30 and `FLT_MAX` capped to 13; a
+  NaN staying a NaN; -3, -1e30 and -infinity the sum; its magnitudes from 13.0 above those from 11.0 by
+  the sums' difference, 1.0 (0.6255 capped), within 1e-4; the sum over 13 at both silence codes and
+  every silence row (16 to 23), and the cap from one float above 13; `mbe_decodeAmbe2450Parms()` with
+  one object for both models storing the gain two objects store (the gain alone: the aliased model's
+  spectral prediction differed then, and since the in-place fix equals the separate one, which
+  `test_ambe2450_in_place_decode` checks), for silence and voice frames from 12.4, 13.0
+  and 3.0; from a signalling-NaN history, an erasure (b0 121, b0 124 under row 16) and a tone frame
+  returning its kind and leaving the history's bytes, with two objects and with one object as both
+  models (the NaN in element 0 of `Ml` and `log2Ml` too, which an in-place decode copies back: the
+  copy's first form, a structure assignment, raised the flag under x87 at -O3), and raising no
+  `FE_INVALID` where the flag is read (`test_snan_history_not_loaded`: `MBELIB_TEST_FENV_INVALID`, Debug builds without fast-math or
+  MSVC, as the encoder's overflow check; the decode's first form raised it in the 32-bit Debug build); and through the six process paths, after 16 frames at the top index, a silence frame storing
+  the sum in the current and the last synthesized model while the history keeps 13.0, playing
+  otherwise than from a history of 2 Dg[31] (capped), a lost frame after it repeating the sum, and a
+  voice frame after it decoding as with no silence frame before it (gain and log2 magnitudes by bits).
+  Mutations, in Debug and in Release with fast-math and LTO: the history's range removed or inverted
+  (`test_other_rows`), made exclusive of 13 (`test_silence_gain`), the silence branch removed
+  (`test_silence_gain`) or swapped with the voice branch (`test_recursion`), applied at b0 124 and row
+  16 alone (`test_silence_gain`), and the history's bytes read again after a capped gain is written
+  (`test_silence_gain_aliased`); a signed comparison that also admits
+  negative histories survives, by construction (a negative history sums under 13, where the cap returns
+  the same rounded sum).
+- the clip level (`test_output_clip`, `test_pcm_rounding`, `test_ambe2400_frame_types`,
+  `test_ambe2450_frame_types`, `test_frame_paths`, `test_subframe_synthesis`; [DVSI
+  parity](dvsi-parity.md#the-clip-level)): the D-STAR, P25 and rate-33 paths at int16 full scale and
+  ProVoice, the public synthesizers and `mbe_floattoshort()` at 0.95 of it, as described under the
+  conversion tests above; the D-STAR and rate-33 tone references are the library's renderer unlimited
+  under the test's own full-scale limit (`dstar_path_tone()`, `r33_tone()`), the public
+  `mbe_synthesizeTonef()` checked at the headroom beside them (`test_unlimited_tone_rendering`), and
+  rate 33's mixes limited once, after the sum, at full scale (`limited_once_at()` at each sign's
+  bound); D-STAR's mixes past full scale (`test_dstar_mixes`: the repeat limit's fade under the mute
+  noise on the 4th lost frame, a tone's first frame over the repeat and the voice under a loud tone's
+  tail, each driven by a caller's overlap of +1e7 and -1e7 over 64 seeds, the float and the 16-bit
+  streams with histories of their own: every sample within the bounds and its 16-bit twin its conversion,
+  the fade and the tone over speech past the old limit, the tail's first sample, where the voice has no
+  weight, the tail the test renders at full scale, for tones whose tails start past the upper and the
+  lower rail), and D-STAR's tone transitions at a volume past full scale (`tone_transitions_at(255)`,
+  each crossfade against the blend the test limits after the sum); whether AMBE tones play is taken from
+  the build option (`MBELIB_TEST_NOTONES`), and a build without them checks the tone streams silent at 16
+  bits. The mutations, each applied to a `git archive` of `ba5814c` and built in Debug (one also in a
+  Debug build with SIMD, one in a fast-math LTO Release build with SIMD, each beside an unmutated control
+  in that build), with the six tests above and `test_golden_pcm` run; each fails a named test unless
+  said: the old limit left on D-STAR (every call, the voice path only, its tone renderer only, the repeat
+  limit's fade only, the outgoing tone tail only: `test_output_clip`, all but the fade
+  `test_ambe2400_frame_types` too), on P25 (`test_output_clip`, `test_subframe_synthesis`), on rate 33
+  (every call: `test_output_clip`, `test_ambe2450_frame_types`; its held tone only, its mixes' limits
+  only: `test_ambe2450_frame_types`), on the tone renderers after their loop (`test_output_clip`,
+  `test_ambe2400_frame_types`, `test_ambe2450_frame_types`, in Debug and in the fast-math LTO build);
+  D-STAR's mixes left unlimited after the sum (the mute's sum, on every call and on the first only; both
+  blends; the outgoing blend only: `test_output_clip`); the AMBE tone renderers silenced in a build with
+  tones (`test_output_clip`, `test_ambe2400_frame_types`); full scale given to ProVoice
+  (`test_output_clip`), to `mbe_synthesizeSpeechf()` (`test_output_clip`, `test_subframe_synthesis`), to
+  the public tone synthesizers (`test_output_clip`, `test_ambe2450_frame_types`), to `mbe_floattoshort()`
+  (`test_output_clip`, `test_pcm_rounding`); the 16-bit lower bound at -32767 (`test_output_clip`,
+  `test_pcm_rounding`), and with the float lower bound at -32767 / 7 too (+-32767 on both sides: the four
+  tests of the paths), the float lower bound alone at -32767 / 7, the float upper bound past 32767 / 7
+  (4681.5: `test_output_clip`, `test_ambe2400_frame_types`, `test_ambe2450_frame_types`), the nearest
+  conversion bounded at the old limit (`test_output_clip`, `test_pcm_rounding`); the conversion's bounds
+  at the half-integers 32767.5 and -32768.5 before it rounds (a saturation before the rounding that is
+  not the saturated rounding): fails `test_pcm_rounding` in the scalar build, where 32767.5 rounds to
+  32768 and wraps, and survives in the SIMD build, whose pack instruction saturates the integers, so
+  that its output there is the saturated rounding on every input; the unmutated controls pass every
+  test. Clamping the scaled value at the integer bounds before rounding is no mutation: it is the
+  saturated rounding (the implementation). 25 mutations, two of them run twice: all 25 fail a named test
+  in Debug, the tone renderers' also in the fast-math LTO build, and the half-integer bounds survive in
+  the SIMD build. Two of them, the repeat limit's fade and the outgoing tail left at the old limit,
+  survived the suite of `e7f5548` and were found in review; the mix tests were added for them.
+- the IMBE encoder's tone frames (`test_imbe7200_encoder`; [DVSI
+  parity](dvsi-parity.md#the-imbe-encoders-tone-frames)): every tone index's row
+  (`mbe_imbe4400_tone_row_of_id()`) is a row of the decoder's table with its code, word, harmonics and
+  kind, a row for single tones 5 to 119 and dual tones 128 to 163 and none for 120 to 122 or any other
+  index, every row of the table some index's, and the integer code equal to `floor(4 pi / w0 - 39)`
+  computed in the test in double (Annex J's harmonic numbers the test's own copy); a single tone (1000
+  Hz), DTMF "1", DTMF "2" (code 189, 52 harmonics), KNOX 144 (code 195, 53 harmonics) and the dial tone
+  at -13, -33 and -53 dBFS through the encoder and the process path: every frame from the third of the
+  tone on at the row's code with the decoder's tone word, the played level within 3 dB of the input's
+  (0.36 to 1.51 dB over it), the decoded tone level within 1 dB of the encoder's target, the kind's
+  level times the tone's peak (the test's own copy of the levels), a pair's components within 3 dB of
+  each other, every component within 1.5% of the nominal frequency, the other harmonics' decoded share
+  (the median over the frames played as tone models) under 0.006 for the single tone, 0.035 for DTMF
+  "1" (DVSI's pair median 0.0212), 0.06 for DTMF "2" and KNOX 144 (their codes reach the share's
+  ceiling) and 0.15 for the dial tone, the dial tone played at least 0.4 dB over DTMF "1" at each level
+  (0.49 to 0.79 dB; 0.09 to 0.26 with a call-progress level equal to the others'), and the encoder's
+  returned model the public decoder's on its bits, by bytes, on every frame; at -73 dBFS, under the
+  tracker's limit, no frame, the first three included, decoded with any tone word and every tone, coded
+  as speech, played within 2 dB of the input less the loss the test's own copy of the quiet-frame law
+  predicts; the share ladder's nearest trial on three cases, every tone frame from the third on within a
+  bound of the test's target (DTMF "0" at -29 dBFS within 1.3 dB, the review's overshoot case; DTMF "2"
+  at -13 dBFS within 2 dB, whose frame 2 takes its best trial from an earlier share; the dial tone at
+  -33 dBFS within 2.5 dB, where full corrections oscillate 3.3 dB over on frame 33); every
+  call-progress tone (160 to 163) from -45 dBFS down to the tracker's limit (-61 dBFS), from the
+  initial state, sent with its decoded mean at least 0.5 over the quiet-frame law's knee (2.46 the
+  least), the invariant that leaves the call-progress frames unraised on the encoder's own histories;
+  the single tones with no row (IDs 120, 121 and 122, 3,750 to 3,812.5 Hz, each taken by the tracker)
+  coded as speech, every frame encoded and none with a tone word; tone frames on a history whose
+  prediction overflows them (log2 magnitudes +-1000) refused with the stream after them unchanged, in
+  the sanitizer configuration too, and a DTMF "1" frame on a history of log2 magnitudes 0 but harmonic
+  4's, -400, refused with `cur_mp` kept, in an ordinary build; the trailing frame (DTMF "1" then
+  silence: the frame after the last tone frame keeps the row's code and voicing word at a decoded mean
+  under -2.7, the gain table's floor, and the next leaves the code; a single tone has none; the last
+  tone frame's place checked before the frames around it are read); a DTMF and a dial-tone burst inside
+  a voice (the row's code on every frame from 22, from 24 for the dial tone, to 38 and on none before
+  20 or after 44, by the input's construction and the tracker's timing, and twelve rejected calls, the
+  bad-history test's six classes inside the tone and a history whose model overflows before the two
+  frames ahead of the tone's first, its first, second and last and the trailing frame, change no frame
+  of the stream); the quiet tones from -53 to -71 dBFS printed, not checked (the tracker's limits). No
+  golden hash moved (no golden sequence holds an encoder). Mutations, each applied to a clean archive of
+  `606f13c`, built in Debug with `test_imbe7200_encoder`, `test_ambe2450_encoder`,
+  `test_ambe2400_encoder`, `test_p25_quiet_frames`, `test_p25_tones` and `test_golden_pcm` run, all 21
+  failing `test_imbe7200_encoder` alone (the check in brackets): the tone path off (the tone kinds; the
+  call-progress invariant), a single tone's or a dual tone's code one higher (the tone rows; the tones
+  with no row), no trailing frame, a trailing frame after a single tone, the trailing frame raised 5 in
+  log2 over the floor and its voicing word zero (the trailing frame), IDs 121 and 122 routed to the
+  tone path (the tones with no row), the tracker not rolled back (the dial-tone burst: 38 frames
+  changed), the pair's share starting at the ceiling (DTMF "1"'s decoded share), the share never raised
+  and a tolerance of 6 dB (DTMF "2"'s decoded level against the target), the stopping rule that takes
+  any trial over the target as reached (the nearest trial, DTMF "0": 1.50 dB), the best trial forgotten
+  when the share rises (the nearest trial, DTMF "2": 2.85 dB on frame 2), the correction never halved
+  (the nearest trial, the dial tone: 3.33 dB on frame 33), the trials' validation removed (the unusable
+  harmonic: the frame encoded with `Ml[4]` 0 and no tone word), the call-progress share at DVSI's 0.0133
+  (the invariant: a mean 0.13 under the knee), the call-progress level equal to the others' (the dial
+  tone over DTMF "1"), one pass (6.0 dB under), a single tone at a pair's share (no tone word) and the
+  levels 6 dB higher (the levels, the invariant). On `9e65361`, before the trials' validation, the
+  float-cast-overflow sanitizer (which GCC's `-fsanitize=undefined`, and so the sanitizer configuration,
+  leaves out) stops the tone-inside-speech test at the quantizer's not-a-number conversion; on
+  `606f13c` the suite passes under `-fsanitize=float-cast-overflow,undefined`. An earlier form of the
+  tone-inside-speech test, whose rejected calls were all refused before any state moved, let the
+  tracker's rollback go untested (`4438ee2`); the trailing state's rollback, which no input could reach
+  (the index is written only after a frame succeeds), was removed.
+- the AMBE mid-frame model and played fundamentals (`test_subframe_synthesis`, `test_params`,
+  `test_ambe2400_encoder`, `test_golden_pcm`; [DVSI parity](dvsi-parity.md#synthesis-in-subframes),
+  [Rate 33: pitch](dvsi-parity.md#rate-33-pitch), [D-STAR pitch](dvsi-parity.md#d-star-pitch),
+  [Rate 33: mid-frame pitch](dvsi-parity.md#rate-33-mid-frame-pitch), [D-STAR: mid-frame
+  pitch](dvsi-parity.md#d-star-mid-frame-pitch)). The reading by position
+  (`test_mid_model_reads_by_position`): over twelve pairs of frames (harmonic counts equal, one apart
+  and several apart; the mid-frame count equal to either frame's and between them; bands the frames
+  voice differently; positions under 1 and at or past a frame's last harmonic; shaped spectra whose
+  rendered and decoded amplitudes differ) each rendering's magnitudes and phases against the reading
+  formed in the test in the library's arithmetic (D-STAR's and rate 33's at the position decided in
+  integers, the quotient of l L_frame by L_mid the harmonic below and the remainder over L_mid the
+  weight; P25's and ProVoice's at the frequency, the position a float and the harmonic below on its
+  bit pattern; the phases through the library's kernel, named), bit for bit where the build lets
+  the test form them as the library does and within 1e-6 (magnitudes) and 1e-5 rad (phases)
+  elsewhere (the weight at a fractional position is not formed alike in every build: the 32-bit
+  Release build carries its extended-precision quotient into the blend; the index and the whole
+  positions are exact everywhere), every value finite by its bits first; where both frames' positions are whole numbers
+  the reading by frequency also lands on, D-STAR's magnitude equals that reading's. Whole positions
+  exactly in every build (`test_mid_whole_positions`): the review's pairs D-STAR 81 -> 123 and rate
+  33 77 -> 118 at mid-frame harmonic 41 (position 30 in the frame before, every magnitude 1 but its
+  harmonic 29 at 0: the mid-frame magnitude exactly 1.0); every ordered pair of codes of different
+  pitch of both codecs, each frame in turn shaped as 2^(2 (l mod 5)), at every mid-frame harmonic
+  whose position is a whole number, the mid-frame magnitude 2^(p mod 5) by its bits; `clean`'s
+  frames 2089 -> 2090 (D-STAR 102 -> 103, rate 33 98 -> 99) reached at position 2. The floor on the
+  mid-frame log mean before an unvoiced band's factor (`test_mid_floor_before_factor`: both pitches
+  `FLT_MIN`, 2 and 3 harmonics, the review's magnitudes, mid-frame harmonic 2 at +0). The
+  independent rendering of `test_waveform_through_changes` reads by position in integers too, and
+  takes the mid-frame harmonic count from its own pitch, a count other than the one at that pitch
+  (or, in builds that may round the pitch an ulp otherwise, at either neighbouring float) failing;
+  the samples of a rate-33 stream that holds one code for four frames and then alternates between
+  two for 40 (`test_r33_alternating_waveform`, the pairs of `test_r33_train_counts_steps`) against
+  it. The tables (`test_ambe2450_played_pitches`, `test_dstar_played_pitches`): every voice code's
+  stored pitch, by bit pattern in every build, against 2 pi N / 2^19 formed in the test from its own
+  copies of the two tables; D-STAR's class D codes by bits, in every build, as the library's own
+  nominal f0 times 2 pi, and that nominal f0 the law's by bits in the 64-bit Debug builds (dev-debug,
+  asan-ubsan-debug, notones-debug, simd-debug, v3-debug) and within 8 ulps in the others (the
+  fast-math builds evaluate the law's `exp2f` otherwise, GCC's dev-release by up to 5 ulps; the
+  32-bit builds' excess precision), where a change of the law's value by under 8 ulps would pass, but
+  for the x87 builds (32-bit Debug and Release, and x87 with fast-math, `-m32 -mfpmath=387`), where
+  every code's nominal f0 is by bits the test's `exp2f` of the exponent rounded to float; rate 33's
+  nominal f0 for all 120 codes, as the library's own code forms it (`mbe_ambe2450_code_pitch()`), in
+  the same way; the silence pitch stored by its bits (`MBE_AMBE_SILENCE_W0_BITS`) by the AMBE default
+  model, a D-STAR b0 124 frame and a rate-33 silence frame under each rounding mode `fesetround()`
+  sets (`test_silence_pitch_in_any_rounding`); rate 33's rows 18 to 31 on the band grid; the series law stated in the test giving every entry but 78
+  and 116, 118 codes counted; every code's harmonic count (rate 33 Annex A's but at b0 17, D-STAR the
+  base's, pinned) and the decoded voicing of every harmonic of every code at every V/UV row (rate 33)
+  and every b1 (D-STAR), pinned by a hash taken at the base; the pulsed state's lookup finding every
+  reserved D-STAR code at its stored pitch and none at any other code's pitch or either neighbouring
+  float of a reserved one; in `test_ambe2400_encoder` a check of the D-STAR decoder's stored pitch at
+  six codes (the encoder's own stored model is compared with the decoder's by bit pattern, `w0`
+  included, in its state parity test); the two AMBE encoders' bits on a fixed synthetic input of
+  11,000 frames pinned where the build gives an x86-64 IEEE build's arithmetic (every call asserted, in
+  every build, to succeed and to write only 0s and 1s before its bits are read)
+  (`test_encoder_bits_pinned`; the branch below, `7c6a506`, gives the same hashes, which its block
+  lengths at 20 harmonics moved from the base's; its last 8,000 frames mix voiced
+  harmonics and high-passed noise so that rate 33's encoder with its unvoiced offset read 4e-5 above
+  the nominal pitch, and the D-STAR encoder measuring 4e-5 above it, change its bits). Rate 33's
+  floored parabola (`test_ambe2450_mid_pitch_codes`): every ordered pair of the 120 codes, by bit
+  pattern in every build, against the parabola formed in the test (Lagrange's form, the mantissa by
+  halving and doubling), the floor's margin asserted (9.0e-5 to 9.5e-5 of a step, at b0 90 -> 98),
+  the harmonic count from that pitch, ProVoice's sqrtf of the product and P25's floored parabola with
+  its excess (the branch below's reference, by its bits); `test_ambe2450_mid_pitch`: equal
+  pitches the pitch itself, at a code and off the grid; caller pitches off the grid either way and a
+  step of one ulp, each a whole number of steps; one or no voiced frame, a pitch-carrying frame
+  before a voiced one (sqrtf) and the mark on a voiced frame (the rule, 0.14 and 0.08 rad a sample),
+  a silence frame, ProVoice's rendering the geometric mean and P25's its own parabola; +0, -0, positive and negative subnormals, -1, both infinities and quiet and
+  signalling NaNs of either sign in either frame giving no pitch and no voiced band; the product's
+  bound at 2^64 (past it in either order no pitch, just under the rule's pitch), the largest pair of
+  neighbouring floats accepted (0x50C90FDA and 0x50C90FDB, in either order: the rule's pitch, a
+  positive normal float between 1e6 and 8.6e7 steps from the floored count, as the narrowing to
+  float leaves it there, though within half a step of some point of the grid, about 0.47 there) and
+  the pair above it (no pitch), and a mean under one step giving none; the ends of the float range
+  rendering finite samples; all of it run in every configuration (IEEE Debug builds, the fast-math
+  release builds, the 32-bit Release build); `test_r33_train_counts_steps`: a pulse train through 40
+  frames alternating between two codes (six pairs, every band voiced, no octave step) advancing by
+  exactly the integer sum of 40 Na + 80 Nm + 40 Nb steps a frame (the subframes' means unfloored),
+  compared as a fraction of a cycle (that sum modulo 2^19 steps, in 64-bit integers) with the stored
+  pulse phase within 2e-5 cycle, where one step off in one frame's mid-frame value moves it by
+  1.5e-4; the pairs are checked in the test to tell the rule from the unfloored, rounded and 2^-20
+  parabolas and from floored means. D-STAR's excess (`test_dstar_mid_pitch`): the constant pinned by
+  its bits to the test's own 5.0e-5; every ordered pair of the 124 codes against the geometric mean
+  times 1 + 5.0e-5 in double rounded once (bits where the build allows, an ulp elsewhere) and the
+  harmonic count from it (`count_is()`: that count, or in builds that may round the pitch an ulp
+  otherwise the count at either neighbouring float); equal codes the code's pitch; a pitch-carrying
+  onset and two unvoiced frames the geometric mean in float, ProVoice's rendering too and P25's its
+  floored parabola, the mark on a voiced
+  frame the rule (0.14 and 0.08 rad a sample); the same float classes in either frame (no pitch); the
+  largest pair of neighbouring floats whose mean with the excess stays at or under `FLT_MAX`
+  (0x7F7FFCB7 and 0x7F7FFCB8, in either order: the rule's pitch), the pair above it and the two
+  largest floats, in either order (no pitch, finite samples); `test_pitch_step_keeps_the_train`,
+  `test_octave_steps` and `test_mid_model` with the excess named; since the merge onto the branch
+  below, `test_p25_mid_pitch_pairs` (from below) checks D-STAR's and rate 33's renderings on every
+  pair of P25 codes against `reference_voiced_mid_pitch()` and ProVoice's against the geometric mean,
+  `test_mid_model_reads_by_position` takes each rendering's phase sources as the rendering forms them
+  (`reference_phase_input()`: in P25's an unvoiced band's with the unvoiced factor taken out), and
+  `test_p25_rendering_copies` (from below) compares P25's copy of the filler with the shared one run
+  with its phases. Mutations (a scratch runner, not committed; each mutation built
+  into a Debug build of the merged head and run through ten tests, `test_p25_rendering_copies` and
+  `test_ambe_block_lengths` added; the counts from its logs): 65 runs of 64 distinct mutations (the
+  floor lowered to -1001 ran twice), 57 failing a test: the reading by position on the amplitudes only (the phases by frequency), on the
+  phase envelope only (the magnitudes by frequency), in P25's rendering, in ProVoice's, in every
+  rendering, with L_frame / L_mid inverted, on this frame's count, the same index for both frames,
+  with the position formed in float as before the fix round, a position at or past L read at the
+  first harmonic, the unvoiced factor on every band and on none, the magnitude limit removed, the
+  floor on the log mean raised to 0 and lowered to -1001 (`test_mid_floor_before_factor`); the
+  first pass's phases flag inverted; one entry a step off (classes A, C and D of each codec); the law
+  in place of the table at one code of each codec; D-STAR's class D test never or always taken; the
+  D-STAR encoder storing the law's pitch, measuring an unvoiced frame at the played pitch and
+  measuring it 4e-5 above the nominal pitch (`test_encoder_bits_pinned`); rate 33's encoder with its
+  columns and unvoiced offset 4e-5 above the nominal pitch (`test_encoder_bits_pinned`, on the
+  extended input); the pulsed lookup at the law's pitch; the parabola unfloored, floored to 2^-20,
+  rounded, applied at equal pitches, the wave left in, the subframes' means floored; the product's
+  bound removed, at 2^66 and at 2^62; D-STAR's excess left out, doubled, applied at equal pitches, in
+  rate 33's rendering, in P25's; D-STAR's bound at `FLT_MAX` removed and halved; rate 33's floor in
+  D-STAR's rendering; the mid-frame rule without its condition on the frame before's voicing,
+  without its rendering condition, and with its condition on this frame's voicing rewritten to
+  exclude a voiced frame marked `MBE_FRAME_MARK_PITCH_CARRIES`; P25's parabola in ProVoice's
+  rendering; since the merge, P25's rendering through the shared filler, ProVoice's through P25's
+  copy, ProVoice's shared filler without its phases, P25's rendering given the geometric mean, and
+  D-STAR's 54 at the fix round's 12129 (`test_params`). Not caught, 7,
+  each equivalent by construction: the table read for the harmonic count or for the decoded voicing,
+  in either codec (no code's L and no harmonic's decoded column moves at any code: enumerated), the
+  D-STAR encoder's column and voicing pitch (the first assignment of `q->f0q` after quantization) at
+  the played pitch (no harmonic's own column moves at any code), the mid-frame rule's condition on
+  this frame's voicing dropped (the case it excludes returns earlier), and a whole position blended
+  with its neighbour at weight 0 (both readers' values are finite and bounded, so the blend adds a
+  signed zero). The float-position mutation in the fast-math release builds: it fails
+  `test_mid_whole_positions` in Clang's fast-math LTO build (the review's pair at harmonic 41) and
+  passes in GCC's, where on the code as it stands the compiler forms the quotient exactly at every
+  whole position the test enumerates.
+- AMBE 3600x2450 frame-type handling per TIA-102.BABA-1 and as DVSI's decoder plays it: frame classification, b0 124 and 125 by V/UV row (`test_silence_codes_by_row`: every one of the 64 pairs through the classifier, the parameter decode, the staged hard and soft decodes and the six process paths; rows 0 to 15 erasures that decode nothing and play, flags, samples and states, exactly as lost frames do through the repeat limit's mute and the voice frame after, each stream seeding the comfort-noise generator once; rows 16 to 23 the silence model, playing as row 16, its first frame's samples other than a lost frame's; rows 24 to 31 tone frames whose b0 and b1 read as the pair, a consistent one playing the tone with its held word, its first frame's samples other than a lost frame's and its second frame the library's tone renderer from a fresh start (float paths and 16-bit paths through their rounding, ordinary and NOTONES builds), an inconsistent one playing exactly as lost frames with the tone flag added; the staged decodes writing over a sentinel, their result flags compared exactly (C0 valid; C0 valid and soft input); a frame that decodes no model leaving a current model distinct from the history as it was; and `test_silence_rows_after_tone_and_mute`: rows 0, 7 and 15 at both codes while a tone is held and while the error rate already mutes, playing with the voice frame after exactly as b0 121 does, flags, samples and three states), silence history freeze, silence frames on 15 bands at their level with the previous model held to mid-frame, repeats, erasures (tone ID 255 among them, on the hard, soft and parameter-bit paths, and the all-ones frame of DVSI's DTX vectors, a tone frame with the unusable index 180), tones (including unverified tone frames; the components a tone ID plays, in 2^-19 cycle per sample, against values written out for DTMF, KNOX, call-progress and single tones, within 0.1 Hz of the nominal single tones and 20 Hz of the nominal dual ones, Table 9's nominal lookup unchanged; a tone after a voice frame starting as a fresh pulse train against an independent rendering in double, its second frame and a tone changed to another going on from the phases), muting (the mute noise level, the last frame fading out against an independent rendering, the model kept, without a row's mark after erasures, and the noise generator's single frame through every kind of mute), V/UV rows 13, 15 and 17 (each row's own voicing and its mid-frame voicing after a voiced and after an unvoiced frame, row 10 as the control; row 15 after a voiced frame leaving the pulse phase at the phase before plus 80 samples at each frame's pitch, row 17 then row 15 starting the train at mid-frame, and row 17 then row 16 launching no pulse; the pulse train running on through a row-17 frame (`test_train_through_row17`, every mid-frame voicing and pitch stated by the test itself, not read from the library's mid-frame model: after a voiced frame the row-17 frame leaving the phase before plus 160 samples at that frame's pitch; row 13, row 5 at another pitch and another row-17 frame after it launching their first pulse (1 - p) / g samples in, p the phase the row-17 frame stored and g the mid-frame pitch, and leaving p + 80 g + 40 (g + f') cycles (80 g for the row-17 frame's unvoiced end in place of the last term), each case first shown to differ from a fresh start by more than 0.01 cycle, and the pulses the row-17 frame left sounding in them, the same stream with those pulses dropped and their phase kept playing other samples before its first new pulse; row 15 after it starting a new train at mid-frame, its first pulse at sample 80, the dropped pulses changing nothing; after a tone the row-17 frame from silence launching a new train at its first sample, which the frame after it takes on; under an error-rate mute, at one pitch code, the unheard row-17 frame storing the phase before plus 160 samples at that pitch whatever its end voicing, and the frame that ends the mute starting from silence, its first pulse at its first sample (row 15: at sample 80); advancing, started from fields no frame leaves, leaving the same pulse state, `PSIl`, `PHIl` and mark as rendering, compared as the file's fast-math rule asks); a lost frame after each of them repeating the model with its own voicing through and leaving no mark, and a tone frame right after each playing as after the same frame without its mark, the speech it fades out repeating the model's own voicing; each as the first frame after a mute and after a tone through `mbe_processAmbe2450Dataf()`, its first pulse at the frame's start for rows 13 and 17 and at sample 80 for row 15, which pins what the library does; P25's onset mark in a caller's state playing as none before an erasure or a tone), the frame after a mute or a tone rendered from silence from the kept model (plus a tone's tail), and lost frames repeating a tone bit for bit until the repeat limit fades it out; a held-tone word in the caller's state that names an ID with no tone playing, frame after frame and state after state, as the word without the held tone; and the played tone table pinned (every AMBE+2 ID's and D-STAR index's components, by an FNV-1a hash that every one-unit change of a dual-tone row's fundamental or harmonics was checked to move) (`test_ambe2450_frame_types`)
+- Rate 33's high-pass over time ([DVSI parity](dvsi-parity.md#rate-33-the-high-pass-over-time); `test_r33_highpass`): the ratio the rendering gives a band against the quotient of the analog and the bilinear responses, each from its factors (1 Hz to just under Nyquist, the low-frequency limit toward 0 Hz, 0 for zero, subnormal, negative and NaN frequencies, the analog response at and above 4000 Hz), and the ratio times the bilinear response equal to the analog one; the filter across a frame boundary, its state written to and read back from a parameter set, against an oracle of its own (the analog polynomial through the bilinear transform, direct form I in double, uninterrupted) within two units in the last place of the oracle's sample rounded to float plus 1e-9 of the input's peak; the delays written and read back under each rounding mode the configuration can set (all four where <fenv.h> defines them), for speech-like input, two blocks of -FLT_MAX and of +FLT_MAX and the input that maximizes z1, and kept across eight frames decoded under each; two streams that differ only in their stored delays differing by the oracle's free response to the difference, into the tail after a silence frame and after the repeat limit's fade; streams interleaved in one thread and a stream split across a copy of its state playing as each alone, through the float and 16-bit entry points; the reader on forged states (NaN, infinities, a hi past its bound, a lo past one ulp of its hi, a lo beside a zero hi read as zero delays; each bound read as stored and one ulp past it, or FLT_MAX, as zero delays; -0 and subnormals normalized one float at a time; the bounds themselves accepted; no mark, no state), and a forged tuple through the processor playing as zero delays; the one input bound (a NaN as 0, a sample past 2^100, FLT_MAX and the infinities, as the bound of its sign, bit for bit), the largest accepted tuple ringing within the oracle's free response (its peak 19.10 times the bound at sample 20), and, through the float entry point under rounding upward, a caller's overlap of FLT_MAX playing a finite frame with delays that read back and the largest accepted tuple under a continuing tone raising no overflow; one limiter after the filter on an overloading frame (the output against limit(filter(rendering)), apart from the rendering limited first), a continuing tone past full scale over the filter's ringing, its samples there at the rail (silent under NOTONES); a rejected call leaving the triplet as it was and the D-STAR call after it as without it; reset, tone, tone keeping the delays; a caller's overlap in a state with no mark (previousUw and the pulse count, phase and tracker in noiseOverlap) cleared when the writer marks it and never playing; and a stream that changes codec (rate-33 voice, the repeat limit, a D-STAR tone that stores no frame, rate-33 voice again) playing as with its delays cleared, a marked tuple the reader rejects left as it was by a D-STAR tone; the copy paths (a rate-33 frame copied into a distinct cur_mp, the last frame's L set to 0, an all-zero D-STAR, P25 or ProVoice frame) leaving no delays, a rejected call leaving all three states as they were; and every P25 and ProVoice entry point (data, 7200x4400 and 7100x4400 frames; hard and soft; float and short) through voice, tones, erasures, repeats, the repeat limit's and the error level's mutes, a sentinel tuple placed before each call, leaving no delays the reader takes, a rejected call leaving the state as it was. Rate 33's unvoiced bins against the ratio (`test_unvoiced_subframes`), its rendered bands' reference band the ratio (`test_subframe_synthesis`), and its frame handling against the processor's filtered output (`test_ambe2450_frame_types`, `test_frame_paths`).
 - D-STAR voicing: every b1 value at four pitches, each voiced band reaching 250 Hz into the band below (`test_ambe2400_frame_types`)
-- D-STAR frame classes outside plain voice: b0 125, tone frames without a tone and b0 127 frames repeating like error repeats through the hard, soft and parameter-bit APIs and sharing the repeat limit, the null frame and b0 120..124 as voice (b0 124 with the AMBE+2 silence model, all 16 b1 values playing alike on every API and committed to the prediction history), zero-volume tones, C0 words with four errors (every pattern of weight 4 and none lighter, hard and soft) playing as lost frames whose decode the next frame predicts from, through a lost frame or a tone after them, corrections repeating no frame and tones with corrections playing, lost frames after a single tone (the tail fading out, then silence) and after a dual tone (the tone going on until the repeat limit), tones muted with the error level, the repeat-limit mute (fade-out, DVSI-level noise, prediction kept), the voice after it starting from the prediction history (that frame alone changing; a held or initial history fading in from silence; a b0 124 or still-muted frame after it) and the error-level mute and its noise level, and the all-ones DV frame as a lost frame for runs of 1, 3 and 20, the 80-sample crossfades into and out of a tone against a stream with a lost frame in its place, and a tone's volume step ramping over 80 samples before the clip while a new index starts at once (`test_ambe2400_frame_types`)
-- float-to-int16 conversion parity checks
+- D-STAR frame classes outside plain voice: b0 125, tone frames without a tone and b0 127 frames repeating like error repeats through the hard, soft and parameter-bit APIs and sharing the repeat limit, the null frame and b0 120..124 as voice (b0 124 with the AMBE+2 silence model, all 16 b1 values playing alike on every API and committed to the prediction history), zero-volume tones, C0 words with four errors (every pattern of weight 4 and none lighter, hard and soft) playing as lost frames whose decode the next frame predicts from, through a lost frame or a tone after them, runs of such frames playing sample for sample as lost frames (the repeated model rendered with its own `log2Ml`: the last synthesized frame holding the repeated model's `log2Ml` and the prediction history the held one's, and the frame's phases those of the first, not the held history's nor those of the `Ml` it renders), a lost frame or a tone right after such a frame playing sample for sample as after a lost frame in its place (the speech under the tone's first frame included), the same with one state as `cur_mp` and `prev_mp_enhanced` as with three (`test_one_state_held_history`: sequences of voice, lost and uncorrectable-C0 frames, single and dual tones and the repeat-limit mute, none with channel errors, each playing sample for sample as its copy with lost frames in place of the uncorrectable ones up to the first voice frame after an uncorrectable one, every repeat after a repeat-limit frame up to the next voice or tone frame at the mute noise's level, and the prediction history, `log2Ml`, L, w0 and the voicing, the same after every frame in both arrangements; `test_repeat_limit_mute_holds`: the repeats after the repeat limit's mute at the mute noise with one state as with three), corrections repeating no frame and tones with corrections playing, lost frames after a single tone (the tail fading out, then silence) and after a dual tone (the tone going on until the repeat limit), tones muted with the error level, the repeat-limit mute (fade-out, DVSI-level noise, prediction kept), the voice after it starting from the prediction history (against a reference that takes the history's `log2Ml`, the stream's silent last frame given other `log2Ml` first; that frame alone changing; a held or initial history fading in from silence; a b0 124 or still-muted frame after it) and the error-level mute and its noise level, and the all-ones DV frame as a lost frame for runs of 1, 3 and 20, the 80-sample crossfades into and out of a tone against a stream with a lost frame in its place, a tone's volume step ramping over 80 samples before the clip while a new index starts at once, and D-STAR tones at the frequencies of the AMBE+2 tone of the same nominal pair (the DTMF row tone first, call progress 144..147 as 160..163, single tones as AMBE+2's), started as a fresh pulse train after unvoiced speech and on the voiced frame's train after a heard voiced frame (`test_tone_played_frequencies`, the crossfade and loss tests, each voiced lead's start from `tests/dstar_tone_train_oracle.h`, each fresh-start control after b1 0 speech), a held-tone word in the caller's state that names an index with no tone playing as no held tone (the next tone frame, voice frame or lost frame and the frame after it bit for bit as without it; before the tone frame both histories carry a repeat count of 1, since a word in Vl[0] withholds the train's continuation by itself and the repeat count withholds it in both, so the two compare like with like), and the other codecs' frame marks in a caller's history or last frame played (P25's onset columns, rate 33's rows 13 and 17) playing as none in the rendering before a lost frame and a tone's first frame and in the voice frame after (before the tone frame, as above, both histories with a repeat count of 1: a mark word withholds the continuation, `test_ambe2400_tone_train`), the late onset acting only after a frame with no voiced band, as before those marks (`test_foreign_marks_in_history`) (`test_ambe2400_frame_types`)
+- Rate 33's adaptive smoothing voicing no band (`test_smoothing_voices_no_band` in `test_ambe2450_frame_types`; docs/dvsi-parity.md, "Rate 33 and D-STAR: adaptive smoothing voices no band"): voice frames of V/UV rows 16, 8 and 18 and a silence frame, each entered with a loud prediction history and the smoothing's energy low at an error rate of 0.08, where TIA-102.BABA's smoothing (`mbe_applyAdaptiveSmoothingWithRm0Limit()` on the decoded, enhanced model at the error rate the path computes) is first shown to voice bands the decode left unvoiced; the stream plays that frame and the next exactly as the same stream at an error rate of 0 (samples by bits, the three states alike but for the error rate and the amplitude threshold), its synthesized model keeping the decoded voicing band for band while it carries the smoothed energy, the amplitude threshold and the magnitudes of TIA-102.BABA's smoothing by bits, and at 0.2, muted, the model synthesized unheard keeps it too. `test_keeping_voicing_smoothing`: `mbe_applyAdaptiveSmoothingKeepingVoicing()` against the ordinary smoothing on one model (20 bands, sentinels in `Vl[0]` and in `Vl[56]`, above L): the energy, the amplitude threshold and every magnitude equal by bits, `Vl[0..56]` as they were, without scaling, under eq 116's scaling and under the rate-33 limit's guard. The rate-33 low cut's smoothed cases (`test_low_cut_r33_smoothed`) show the same conditions voicing nothing in the path.
+- D-STAR's adaptive smoothing voices no band (`test_dstar_smoothing_voices_no_band` in `test_ambe2400_frame_types`; docs/dvsi-parity.md, "Rate 33 and D-STAR: adaptive smoothing voices no band", issue #240): nine frames, each after eight frames at b0 40 (b1 15, or b1 8 for a lost frame and the tone) or at b0 76 with no voiced band (the other lost frame) entered at an error rate of 0.08 with the smoothing's energy at its floor, where TIA-102.BABA's smoothing (`mbe_applyAdaptiveSmoothingWithRm0Limit()`, D-STAR's amplitude limit, on the model the synthesis is handed: the committed decode of a voice frame, enhanced; the repeated model with the call's error state for a repeat and for the speech under a tone) is first shown to voice bands the model did not have: voice frames at b0 34 and b0 76 with no voiced band, at b0 40 with b1 8 and at b0 124, a loud frame at b0 34 that eq 116 scales (its magnitudes shown to move), a frame muted by the error level (its stored level forged over the threshold; synthesized unheard), lost frames repeating a frame voiced in its lower bands and one with no voiced band at b0 76 (whose repeat count the pulsed state's repeat reads) and a tone's first frame (the repeated model's speech under it), each with its result flags and repeat count asserted. The model each call leaves as the last synthesized frame keeps the voicing it was handed (`Vl[1..56]`), carries the energy of eq 111 computed in the test step by step in float (clear of the floor and of the incoming energy, and of the energy of twice the frame's Rm0; by bits: as written, each product and the sum stored through a volatile float so that no build of the test fuses them, or, where the library's scalar target has fused multiply-add (natively tuned: dev-release, the Clang fast-math LTO build and the consumers' plain Release configure; or by the shared flags: the `-march=x86-64-v3` builds, AArch64), also with one of its two products fused into the sum by `fmaf()`, the other rounded first: three exact values, never a tolerance; such a build whose compiler does not contract, Debug's `-ffp-contract=off` on an FMA target among them, still accepts the fused two, which the test cannot tell), and the amplitude threshold and the magnitudes of `mbe_applyAdaptiveSmoothingKeepingVoicing()` and of TIA-102.BABA's smoothing, whose eqs 115-116 do not read the voicing, by bits (the magnitudes within 8 float epsilons under fast-math). A voice frame's word (`Vl[0]`) is the decode's, with the error level's mute mark on the muted frame alone. The lost frame's samples are the repeated model as that smoothing leaves it, synthesized by the test with no further smoothing against the last synthesized frame before the call (its noise drawn from the current model's generator), bit for bit where the library evaluates its floats as written and within 8 float epsilons of the peak under fast-math; the tone frame's first 80 samples fade that speech out as the tone (from the phases `oracle_tone_start()` gives) fades in, within `assert_close_sample()`'s tolerance (under fast-math also within the fading speech's share of 8 float epsilons of its peak, the bound its samples have against the library's); and the same repeat with TIA-102.BABA's voicing plays over a tenth of that speech's level away from it over those samples. On the four quiet voice frames (their magnitude sums under both streams' amplitude thresholds) the frame and a voiced frame after it play bit for bit as the same stream entering at an error rate of 0. Mutations, each failing the test: the D-STAR rendering taken out of the core's condition (and the rewritten tests below with it), the issue's rule (the voicing kept only on models with no voiced band), the energy update skipped in the smoother, twice the Rm0 at the voice frames' synthesis call, `MBE_AMPLITUDE_LIMIT_NONE` there, the speech under a tone not synthesized, the speech under a tone synthesized with TIA-102.BABA's voicing and the voicing put back before the model is kept, the mute mark cleared on the model synthesized unheard, a further scale of the magnitudes in the kept-voicing smoother alone, and the lost frame's repeat count left out of the expectation (the b0 76 lead). The tone-train check runs through the last harmonic and compares words, not counts (`test_ambe2400_tone_train`: on a lead voiced in its lower bands, the synthesized model's last harmonic alone voiced, and its first voiced harmonic moved to its first unvoiced one, each start fresh; a check stopped one harmonic short, and one comparing the counts of voiced harmonics, fail it). `test_r33_rows_smoothing` (`test_subframe_synthesis`) shows D-STAR's rendering voicing no band of the grid frame, P25's as the one that still voices.
+- The D-STAR null frame's hold (`test_ambe2400_frame_types`; docs/dvsi-parity.md, "D-STAR b0 124", "How the frame joins the one before"), eight tests. Two kinds of comparison: a b0 124 frame's twin is the same stream with the frame before forged as muted (one stored bit of the history's word, which a voice frame that leaves no tone reads for the hold alone), so a twin is the frame with the hold off from otherwise equal states, compared bit for bit in every build, the library running both the same way; a reference is rendered by the test through the library's own enhancement and synthesis from the model the frame committed, with `MBE_FRAME_MARK_PREVIOUS_HELD` on it for that call or without it, compared bit for bit where the library evaluates its floats as written (dev-debug, asan-ubsan-debug, notones-debug, the SIMD Debug build, the `-march=x86-64-v3` Debug build, 32-bit Release and 32-bit Debug) and within 8 float epsilons of the reference's peak where it is built with fast-math (dev-release and the two Clang fast-math LTO builds), where link-time inlining may compile the library's call of its synthesis and the test's call otherwise. (1) `test_null_frame_hold_conditions`: the rule's one decision, `mbe_ambe2400_null_frame_holds()`, as a truth table, exact in every build, on the states the path hands it (the current model as `mbe_decodeAmbe2400Parms()` leaves it for the frame, with the word of a frame that is not muted): 1 for the null frame after eight voiced frames; of the 128 pitch codes decoded at two settings of b1 and b2, each with the class the decoder returns, 1 for b0 124 alone; 0 for a lost frame's class and a tone's whatever the model, for the null model's pitch with another harmonic count and for its count with the next float of its pitch, for a tone left by the frame before (the caller's validated reading of its word), for the frame before's mute bit, for a repeat count at the limit and past it (1 at one under it), for the frame's own mute bit, and for one state object in two roles in each of the three pairings and in all three; 1 with every other bit of the two words set and the last synthesized frame's word and repeat count forged, which decide nothing. (2) `test_null_frame_holds_the_frame_before`: after eight frames of one loud voiced model the null frame's first 80 samples lie within 1 dB of the level of the last 80 samples before it (+0.4 dB; 3.6 dB under it before the rule, measured on the twin), and its last 40 at least 6 dB under its first 80. (3) `test_null_frame_is_the_held_synthesis`: after a voiced model, a model with no voiced band, eight frames of the pulsed state at a code whose own model emits the pulse (b0 96: every channel pulsed in the frame's own subframe, none at mid-frame), a model voiced in its low bands alone and from the initial state, the null frame and a loud b0 124 frame each equal the held reference, their twins the unheld one, and the two differ; the frame leaves the decoder's mark (`MBE_FRAME_MARK_PITCH_ABSENT`) in all three states, and every returned state is the twin's field for field (the committed history, the error state, the unvoiced generator's seed and overlap, the low cut's tracker and corner, the pulsed-state slots, the pulse train), as are three voiced frames after it, samples and states. After the pulsed frames, the pulse their own model emits sounds in the b0 124 frame's first interval, held or not: with it suppressed (the stored word of a mid-frame emission forged, which no frame of that code stores) the first 80 samples are others, in the frame and in its twin. (4) `test_null_frame_keeps_the_train_it_played`: the case where a held frame's pulse train is not its twin's, not measured on a unit: after a last synthesized model voiced at harmonic 3 alone (a band that covers no 500 Hz column; a caller's state), where the twin leaves no pulse and the held frame a train. There the frame is the held reference, the last synthesized state holds that reference's pulse count, pulse times, pulse phase and harmonic phases and not the twin's, everything else in the three states is the twin's bit for bit (the model, the mark, the words, the error state, the unvoiced generator's seed and overlap, and the stored words after the train: the pulsed state's, the low cut's tracker and corner), and the voiced frame after differs from the twin's. Until #240 adaptive smoothing voiced the b0 124 model under a forged error rate of 0.08 and local energy, and the train then differed too; D-STAR's smoothing voices no band now (docs/dvsi-parity.md, "Rate 33 and D-STAR: adaptive smoothing voices no band"), and those streams are pinned as such: after a voiced frame of another pitch, after a model with no voiced band and on a quiet frame (the lowest gain index), the held model has no voiced band and 14 harmonics (asserted), the frame is the held reference and leaves its twin's train and states, as (3); after a lost frame that followed a single-frequency tone it plays its twin's samples (the first 80 zero), carries the decoder's mark and leaves the twin's states, and three frames after it play alike. (5) `test_null_frame_unheld_cases`: the frame plays as its twin, with the twin's flags and states, right after a tone at volume 180 and at volume 0 (from sample 80 on: the first 80 hold the tone's tail, which the forged bit silences) and after the same tone word forged on a history that played none, right after the repeat limit's mute (five lost frames), and with a result that reports an uncorrectable C0 word by hard and by soft decisions; a lost frame that repeats a b0 124 model, with a last synthesized model that tells a held rendering from an unheld one (voiced at harmonic 3 alone, as a caller's state can hold it), plays as its twin too: it is a repeat, by its class; after a stored tone word whose index D-STAR does not play (255) the frame holds, as (3). Right after frames the error level muted, the library's own mute and no forged word (hard-decision voice frames whose results report three corrections in each of the two Golay words, the most a frame that still plays can report, the counts given with the result as a frame decoder gives them, until the level mutes and for thirty frames more; then clean frames while it decays, at least one of them muted (asserted), up to the last muted one), the null frame, the first the level lets through, equals the unheld reference rendered from the same states, which lies over a tenth of the held reference's level away from it. One state object in two roles: every arrangement plays as its twin and leaves the twin's states, but what tells a held frame from an unheld one differs: with the history as the last synthesized frame, the twin; with the current model as the history, where the frame's own word replaces the forged bit before the rule reads it and the twin says nothing, the frame's level, its first 80 samples 3.6 dB under the last 80 before it (asserted: 2 dB at least) where a held frame stays within 1 dB; with the current model as the last synthesized frame, and with all three one object, nothing, since the model a hold would keep is the frame's own and the two renderings are one: those two pairings rest on (1). (6) `test_null_frame_held_cases`, the rule where no measurement of a unit stands behind it, pinned as the library's behaviour: held after an audible repeat of voice and as the second frame of a run of b0 124 frames, each as (3); after a lost frame that followed a single-frequency tone the predicate is 1 and the frame plays as its twin, its first 80 samples zero (the model before is silent either way); after a lost frame that kept a dual-frequency tone it is not held (as its twin from sample 80); from the initial state the first 80 samples are the same at b2 12, 34 and 59 and the last 80 differ; and five lost frames and three voiced frames after a held null frame play as after its twin, samples and states, the comfort-noise generator seeded before each. (7) `test_null_frame_hold_by_decision`: the held frame through the parameter-bit path in 16-bit, the hard-frame path and the soft-frame path at reliabilities 255, 1 and 0, each in float and 16-bit, gives one frame (the 16-bit ones the float frame rounded) and leaves one set of states; and a null frame at a stored error level over the mute's, after a model voiced at harmonic 3 alone (after which a held and an unheld frame leave different trains), mutes by hard decisions and plays as its twin, leaving no train, where from the same states with a soft result's flags it does not mute, differs from its twin and leaves a train. (8) `test_null_frame_bits_in_the_state`: the rule does not read the frame's bits after the decode. With the null frame's 49 bytes kept in the storage of the current model's `Ml[1..14]`, the frame plays sample for sample, and leaves the three states, as with the bits in storage of their own (the rule's first form decoded b0 from the buffer a second time and did not hold this frame: 1942 against 3078 in the level of its first half). The path as a whole now takes the caller's bits once, on entry (`test_bit_buffer_overlap`, below), so the rule could read the caller's buffer again only if the path handed it down. Mutations of `src/ambe/ambe3600x2400.c`, 21, each failing the file in Debug and in dev-release (fast-math and LTO, where the references compare within the tolerance), with the truth table run first as committed and again with it run last, so that the other tests speak first: the predicate always 0 ((1); then (2)); `MBE_FRAME_MARK_NONE` or `MBE_FRAME_MARK_TONE` set in place of the held mark (2); the mark not put back after the synthesis, and the mark set before the commit (both (3), at the mark the frame leaves); the tone condition removed from the predicate ((1); then (5), right after a tone), and the caller passing no tone to it (5); the frame before's mute bit ignored ((1); then (3), whose twin is then no longer the unheld reference); the repeat limit ignored ((1); then (5)); the frame's own mute bit ignored ((1); then (7)); the frame class ignored ((1); then (5), the lost frame that repeats a b0 124 model); the null model told by its harmonic count alone, and by its pitch alone ((1) alone, each: no stream of the file holds a voice frame of 14 harmonics whose rendering is compared, and no pitch code decodes to the silence pitch with another count); every voice frame holding (an older test of the file, the voice after a tone's crossfade, before any of these runs); any aliasing allowed, and the one-state arrangement alone excluded ((1); then (5), by the twin where the history is the last synthesized frame); the current model allowed as the history ((1); then (5), by the level); the current model allowed as the last synthesized frame, and all three states allowed to be one object ((1) alone, each: the two renderings are one there); the pulse train's count cleared after a held synthesis ((3)); the hold made to depend on b0 read from the caller's bit buffer again, the path handing that buffer down to it ((8)). The fast-math builds' tolerance cannot tell a change under about 1e-6 of a frame's peak from none: the mutations above that change a frame's samples by way of a reference move them by percents of it, the others are caught by a twin compared bit for bit, a returned mark, a stored count, a level or the truth table, which that tolerance does not touch, and each is caught in dev-release as in Debug. Not run: the mutations in the two Clang fast-math LTO builds and in the 32-bit builds, where the suite itself passes.
+- A D-STAR b0 124 frame right after a tone and right after the repeat limit's mute (`test_ambe2400_frame_types`; docs/dvsi-parity.md, "D-STAR b0 124", "After a tone and after the repeat limit's mute"), four tests, comparing as the hold's tests above do (a twin bit for bit in every build; a reference rendered through the library's own enhancement and synthesis, bit for bit where the library evaluates its floats as written and within 8 float epsilons of the reference's peak under fast-math; the crossfaded first 80 samples within `assert_close_sample()`'s tolerance, 1e-5 of the expected sample's magnitude and never less than 1e-4 (an absolute floor: below a magnitude of 10 the tolerance stays 1e-4), as the tone transitions' tests). (1) `test_null_frame_after_tone_and_mute_conditions`: `mbe_ambe2400_null_frame_after_tone()` and `mbe_ambe2400_null_frame_after_mute()` as truth tables, exact in every build, on the states the path hands them: 1 for the null frame after voice with a held tone, or with the frame before at the repeat limit; of the 128 pitch codes at two settings of b1 and b2, 1 for b0 124 alone; 0 for a lost frame's, a tone's and a rejected call's class, for the null model's harmonic count with either neighbouring float of its pitch and for its pitch with another count, for no held tone (the first) and for a repeat count one under the limit and 0 (the second; 1 at the limit and five past it), and for one state object in two roles in each pairing and in all three; 1 with every bit of the three words and the other two states' counts forged, which decide nothing, and each with the other's condition absent. (2) `test_null_frame_after_tone`: after eight loud voiced frames and three tone frames (index 32 at volumes 180 and 0, the DTMF index 128, the call-progress index 145), and after eight unvoiced frames (b0 34, b1 0) and three tone frames of index 32 (the unvoiced overlap the speech left standing in the last synthesized frame, asserted, which the rule clears), the null frame (b2 4) and a b0 124 frame at b2 46 commit the model `mbe_decodeAmbe2400Parms()` decodes for their bits from the same history (pitch, count, voicing, gain, log2 amplitudes, the decoder's mark), and play the reference rendered from that model against a copy the test makes of the last synthesized frame with its amplitudes and unvoiced overlap cleared (the library clears them in place), the tone's tail from the phases the tone left fading out over the first 80 samples (its second half far from the rendering against the last frame as it stood: their difference over a tenth of its level), the last synthesized state the reference's model field for field in the IEEE builds; a lost frame after it repeats the b0 124 model at count 1, its result flags exactly `C0_VALID | ERASURE | REPEAT` (the context flag its clean input came with, and the two the path sets for a loss: no `TONE`, no `MUTE`, nothing else), and plays the reference of that repeat. The committed model's linear amplitudes `Ml[1..L]` are compared with the independent decode's by their bits as well as its log2 amplitudes, so a rule that silenced the frame's own model, and not only the last one, fails. (3) `test_null_frame_after_repeat_limit`: after eight loud voiced frames and four or five lost frames, the two b0 124 frames play, with the flags and the states, as their twin, which takes neither the rule nor the start from the history (`off_rules_twin()`: the frame before one repeat under the limit and marked muted by the error level, which suppresses the hold; the frame then renders against the mute's silent copy as it stands), and as the reference from the silent last frame the mute left, which the start from the history (rendered here as `test_resume_after_repeat_limit()` renders it) lies far from; the repeat count is reset, a lost frame after it repeats it at count 1 as after the twin; the lost frame after it with result flags exactly `C0_VALID | ERASURE | REPEAT`; and a b0 124 frame the error level mutes there (the history's level forged over the threshold) plays the mute noise (against the generator's own output from the same seed, bit for bit in the IEEE builds and within the references' tolerance under fast-math), commits its decode with the repeat count reset, and plays and leaves what its twin does, the comfort-noise generator seeded before each. (4) `test_null_frame_after_repeat_limit_successors`: a constructed stream with channel errors (eight frames at b0 3, b1 0 and b2 52, four lost frames and the null frame, each reporting one corrected C0 error and two others), where until #240 adaptive smoothing left voiced bands in the silent last frame and none in the history (the frame after the null frame was one the rule moved then: 16-bit RMS 16925.5 against 17173.5 on `71dfaeb`); now neither has a voiced band (asserted): the null frame and three clean voiced frames after it play, and leave, what the same stream's twin (`off_rules_twin()`, neither the rule nor the start from the history) plays and leaves, call after call, each from its own stream's state; and so does a copy of the stream whose silent last frame the test voices in every band (a caller's state, as the smoothing left it before), against its own twin. `assert_close_sample()`, which the crossfades' comparisons use, now rejects a sample that is not finite by its bit pattern before the tolerance (a NaN failed no comparison). The paths around the rules are pinned by three D-STAR transition sequences in `test_golden_pcm` (`tests/golden_sequences.h`, printed by `gen_golden`), whose hashes were taken from builds of `71dfaeb`, before the rules: each of 14 frames: a tone after unvoiced speech (frames 0-7 at b0 34 with no voiced band, 8-10 tone frames of index 32 at volume 180, 11-13 voiced; all hashed), the null frame after speech (0-7 voiced, 8 the null frame as the hold plays it, 9-13 voiced; all hashed), and the voiced frame after a tone from its sample 80 on (0-7 voiced and 8-10 tone frames unhashed, then frame 11's last 80 samples and frames 12-13); each through the float and the 16-bit parameter-bit paths, compared by hash where the AMBE sequences are (`GOLDEN_AMBE_STRICT`: x86-64 Debug under glibc; scalar, SSE2 and AVX2 kernels each with its own float hashes; with tones built out, `NOTONES`, the tone sequence's own hashes, also measured on `71dfaeb`, the other two unchanged), and checked for determinism everywhere. Every build, the strict ones too, also compares each sequence's transition window (the three tone frames, the null frame, the voiced frame's last 80 samples) with `71dfaeb`'s RMS per 20 samples, with and without tones, within 1e-4 of the block's level plus 0.01 on the float scale: over eleven builds of `71dfaeb` (Debug, `NOTONES` Debug, SIMD Debug with each kernel, dev-release and its `NOTONES` twin, GCC's plain Release configure, the two Clang fast-math LTO builds, 32-bit Release and Debug) the largest difference was 4.2e-6 of a block's level, in the Clang fast-math LTO builds. Zeroing any one window fails it in dev-release, where the hashes are not compared (checked). What that leaves: exact hashes only in the strict builds (`GOLDEN_AMBE_STRICT`), which CI compares by bits; elsewhere repeatability, and the block RMS of the float windows against `71dfaeb`, which cannot see a polarity flip, a shift within a block, or a fault on the 16-bit path alone (nor a change outside the windows). The behaviour of the two rules themselves is covered in every build by the frame-path tests above, against independent renderings. On `71dfaeb`, (2) fails at sample 1 of the first frame and (3) at sample 0 (the frame resumed from the history plays -4681.14 where the twin plays 0). Mutations of `src/ambe/ambe3600x2400.c`, each failing the file in Debug and in dev-release: listed with the record of the change (docs/dvsi-parity.md, "November 2026: the D-STAR null frame after a tone and after the repeat limit").
+- A D-STAR tone after a heard voiced frame (`test_ambe2400_tone_train`; docs/dvsi-parity.md, "D-STAR tone transitions"). The two phase words a tone frame returns are compared, modulo 2^32, with a computation of the rule apart from the decoder's (`tests/dstar_tone_train_oracle.h`: the voice code found by trying every code, its stored pitch within 32 ulps of a centre computed here (a table code's grid float 2 pi n / 2^19, n read back from the library's decode; a class D code's law in binary64), the train's pitch n or that law's f0, every word the rule reads in both models as a heard, unrepeated voice decode stores it, the tone's fundamental and harmonic numbers from Annex J's table in D-STAR's order, which the library's lookup is checked against, the octave class by floating-point comparison with every pair at least 1e-4 from a bracket, the phase rounded to a whole 2^-32 cycle before the whole-number glide is added), for each of the 124 voice codes before each of the 138 tone indices, exactly in every build. One saved state of fixed bits (code 10, off the table, its pitch as two builds store it, as exact arithmetic rounds it and at the window's edges) is checked to continue, or not, alike in every build, at a constant offset; every code's window is checked at +-32 ulps (continues) and +-33 (fresh) around the oracle's centre; code 13's state decoded under one rounding mode and replayed under the other (to nearest, upward; where the rounding control is checked, `MBELIB_TEST_FENV_FLAGS`) continues alike. The octave brackets are checked at their strict endpoints on synthetic whole numbers, since no code and tone pair lies on one; phases under 2^-9 and a half-word tie with its neighbours check the rounding. The first and second tone frames' samples are checked against the crossfade rendered from a lost-frame twin and the library's tone renderer from the computed phases (within rounding, relative to the parts blended, the sources checked finite first), one case per octave class and a dual tone. A lost frame's repeat, a b0 124 frame, speech with no voiced band (decoded so under a raised error rate too), a frame muted by the error level, the repeat limit's mute, a single tone's tail, forged train phases, pulse counts, pitches and counts, and in either model alone a mark word that is not +0's pattern (a NaN, -0, 1024.0f, rate 33's and P25's marks), a Vl[0] word, a repeat count, a voicing word other than 0 or 1 or a harmonic count off by one, the synthesized model of the stream's own lost-frame repeat or error-muted frame after a heard history, a fractional pulse count (1.5), a decoded voicing no b1 gives the code (code 42 with harmonic 3 cleared), a fully voiced history with a b1 8 frame's synthesized model, a b1 8 history with one more harmonic voiced in its synthesized model (the check reads one voicing word for word in both models; it accepted more voiced harmonics while the smoothing could add them), a pitch that is no normal float (under denormals-are-zero, with the division-by-zero flag checked in the unoptimized IEEE builds), a rate-33 state, P25's code-81 model (D-STAR code 76's pitch) and every aliased arrangement start the tone fresh; every code after every b1 of 1..15 and a b1 8 frame under a raised error rate (its voicing kept band for band in the synthesized model) continue, a tone after a tone keeps its phases, a muted tone frame starts on the train and advances them, a copied state plays as the original, and a build without tones (as configured, `MBELIB_TEST_NOTONES`) leaves the words as decoded. The tone tests of `test_ambe2400_frame_types` take a voiced lead's tone start from the same computation and keep a fresh-start control after unvoiced speech.
+- The first D-STAR voice frame after a tone (`test_ambe2400_tone_exit` and `test_ambe2400_frame_types`; docs/dvsi-parity.md, "D-STAR tone transitions", "The voice after a tone"). Twelve exits the rule serves, one per rule of the octave step and the 250 Hz limit (a glide, a halving, a halving the limit stops, a doubling over 250 Hz, the mid-frame pitch of two codes in both orders, a dual tone, volume 255, the excess of the mid-frame mean, a frame with no voiced band carrying its pitch before the tone): the phase X read back from the oscillators equals the entry's start computed apart (`tests/dstar_tone_train_oracle.h`), the octave the oracle's, and the frame's samples the staged voice from the oracle's start under the tone's tail within 1e-5 of the frame's peak (`samples_apart()`, the peak taken at least 10) in every build (fast-math builds render it a few ulps apart), its stored train phase in [0, 1) by its bits and the oracle's end phase within 1e-6 cycle, and different from the frame as before; the octave decision's whole-number edges on synthetic values, the exact 3/5 bracket end to end (tone 134 after code 34 with no voiced band, then code 48: the frame glides, as the start the test specifies, and differs from the doubled start), and tone 139 between codes 12 and 17 in both orders with the last speech model's stored pitch 32 ulps down and up from the code's centre (where the window is measured from): the frame plays the doubled start, not the gliding one, each rendered on the moved model, where at 32 ulps up the ratio of the stored pitches falls under 0.4. The refusals compared bit for bit with the same state where X cannot be read (the tone's second oscillator moved by one; the reference first shown to differ where the exit is served): a lost frame, a b0 124 frame, no voiced band, the last model's pitch one and 100 ulps off, its harmonic count off by one, a muted held tone, and the error level's mute under a seeded generator, its mute noise, the train it leaves unheard (pulses, phase and harmonic phases) and the next frame with the level clear. The refusals compared with a staged rendering of the voice as any under the tail, within 1e-5 of the frame's peak (`samples_apart()`): a dual tone outlasting a lost frame, a dual tone's components moved by one (four cases), and tones 60, 20 and 140, whose harmonic numbers are all even. Served exits after the decoder's reset model (tone 70 straight after the reset) and after a b0 124 frame's model, whose mid-frame pitch is the voice's own, by the oracle (which recognises both by bits written out apart); both served with the voice frame, and with the whole stream, decoded under FE_DOWNWARD and under FE_UPWARD, each where the C library defines it and fesetround() sets it, the frame playing otherwise than with the refusal made certain under the same mode. Every waveform comparison, within a tolerance or by bits, first checks that both frames' samples are finite, by their bits (a sample that is not fails); stored state words are compared by their bits whatever they hold. Every aliased arrangement plays as with X unreadable; two streams interleaved, a state moved to new storage, a reset and the public tone renderer between keep each stream's exit; a P25 frame processed between ends the held tone; two committed staged P25 decodes of a tone row leave P25's tone word, which D-STAR reads as a held tone whose exit bit 24 refuses, the voice playing as with the refusal made certain (the documented limit). The driver takes a start handed over only into a voiced frame that continues. The start words of every tone index are pinned by a hash and spot values under round-to-nearest and under each directed rounding mode the C library defines and `fesetround()` sets, and equal the float start of earlier releases under round-to-nearest where the build evaluates floats as their type, contracts nothing and is not fast-math (glibc); elsewhere that comparison is skipped and says so. A rate-33 tone, erasure or silence frame ends a held D-STAR tone in prev_mp and leaves every other word there as it was (a held prediction history, after which the next D-STAR frame predicts as from the states before the rate-33 frame; the error level's mute; a tone over a held history of 21 harmonics and a muted tone, whose history and mute stay; a tone over a history of 40 harmonics, which stays, the documented limit, after which the next two D-STAR voice frames play as with the refusal made certain, samples and stored train, with and without the rate-33 frame between; P25's tone word of a committed staged model, also with the rate-33 frame processed under FE_UPWARD where it can be set, the next P25 lost frame then playing as with P25's word; the held bit with an index D-STAR does not play, rate 33's word after its tone ID 160 and index 255), and a rejected aliased call leaves the states as they were; the D-STAR and rate-33 staged decodes and both AMBE encoders return a model with no held tone, so the next D-STAR voice frame plays, committed, as with prev_mp's word cleared and, not committed, fades the held tone out over its first 80 samples alone. `test_ambe2400_frame_types`'s tone crossfades check the exit's end phase (in [0, 1) by its bits) and states against the same oracle, and continue the lost-frame twin from the train the staged exit leaves (its model as synthesized), not from the stream under test. A build without tones (`MBELIB_TEST_NOTONES`) plays every exit as before.
+- Parameter bits in storage the call writes (`test_bit_buffer_overlap`; docs/dvsi-parity.md, "November 2026: the D-STAR null frame's hold", "The parameter bits, read once"). The ten parameter-bit entry points (`mbe_decodeAmbe2400Parms()`, `mbe_decodeAmbe2450Parms()` and `mbe_decodeImbe4400Parms()`; `mbe_processAmbe2400Dataf()`, `mbe_processAmbe2450Dataf()` and `mbe_processImbe4400Dataf()`, their 16-bit variants, and the last with `MBE_PROCESS_FLAG_PROVOICE`) copy the caller's bits on entry, before they write anything of the caller's, validate the copy and read the copy alone (`mbe_take_bits()`): one copy and one validation per call. (The frame decoders already decoded from a copy of their frame, which they take after clearing the result.) The test moves a bit buffer through a block that holds the three states, the sample buffer and the result with 96 bytes of room around each: from where the buffer's last byte lies on the states' first byte to where its first lies on their last and, for the six data paths and ProVoice, on through the samples the same way. At each place the entry point is called twice from equal blocks, with a pointer into the block and with the same bits in storage of their own, and the status and the two blocks whole (states, samples and result, by their bytes) must be equal. Five bit patterns: all zeros, all ones, a pseudo-random one, a tone frame that plays (D-STAR's and rate 33's, each pinned as playing a tone; P25 has none, and takes a second pseudo-random one) and that frame with four corrected errors reported in the caller's result, where rate 33 decides between the tone and a repeat on the tone's fields. The states are those three frames of pseudo-random bits leave, the comfort-noise generator seeded before every call. The parameter decoders at every third offset and the float data paths at every fourth (a byte of the buffer lies on a four-byte field, or on a sample, at four consecutive offsets, so neither step leaves a pairing of a bit and a field out), the 16-bit variants, which convert the float frame, and ProVoice, which runs P25's path with another pitch table, at every sixteenth. The bits on the result, for the six data paths: a result that reports one corrected error and nothing else is itself bits (zeros and a one), so a pseudo-random frame is laid on it at every offset where the two touch, its bits there the result's own bytes; a data path prepares the result before it writes the states, which sets the result's count of protected errors to 1 (asserted), so a path that took its bits after that would decode a frame with one more bit set, another bit at each offset. 82,916 cases in all, 486 of them on the result. On the library before the change the sweep's second case already differs (D-STAR's decoder, the buffer 45 bytes before the states). Each codec's decode is a static function on bits an entry point has taken, so it cannot reach a caller's buffer; what can go wrong is an entry point handing the caller's pointer on after the copy is made. Mutations, 14, each failing the test in Debug and in dev-release: every such place that reads handing on the caller's pointer in place of the copy (each of the three public decoders to its decode; each of the three data paths to its decode; D-STAR's data path to the reader of a lost frame's pitch code and to the reader of the tone's fields; rate 33's data path to its repeat decision and to the playing of the frame); each of the three data paths preparing the result before it takes the bits; and the taking itself validating the caller's bits and filling the copy with zeros. The repeat decision reads the tone's fields at every error count (when no C0 count comes with the result); it takes four or five reported errors for what it reads to decide, a verified tone playing and anything else repeating, which is why the tone frame is also sent with four. Rate 33's playing of a frame its repeat criteria reject is handed the bits and does not read them: it is not among the fourteen. Not in this test: the frame paths, which already decoded from a copy of their frame and hand the bits they decode to the data paths; the public tone synthesizers; and buffers the same call writes that overlap one another (the sample buffer on a state, say), where no input is read late and the result is whatever the writes leave (the sweep in the record covers all three, under the sanitizers).
+- float-to-int16 conversion parity checks, and the D-STAR, rate-33 and P25 paths' round-to-nearest
+  conversion, saturating at int16's range, in every compiled variant against a reference of the test's
+  own in integer arithmetic (exact halves and the floats beside them up to full scale, the old limit,
+  32766.5, the floats under 32767.5, 32767.5, 32768, -32767.5, the floats above -32768.5, -32768.5 and
+  beyond, floats past 2^31, infinities, NaN, subnormals and a sweep over float bit patterns, in every
+  lane and at unaligned addresses), with `mbe_floattoshort()` still limiting at 0.95 of full scale and
+  truncating (`test_pcm_rounding`); where each path clips (`test_output_clip`: loud speech and a loud tone
+  of D-STAR, rate 33 and P25 through every entry point of theirs, data, hard frame and soft frame, float
+  and 16-bit, alike, every float sample within [-32768 / 7, 32767 / 7] and both bounds reached, every
+  16-bit sample the float one scaled by 7, rounded and saturated by the test, +32767 and -32768 reached;
+  ProVoice on the P25 loud speech's bits, `mbe_synthesizeTonef()` and `mbe_synthesizeTonefdstar()` on the
+  loud tones' bits, `mbe_synthesizeSpeechf()` and `mbe_synthesizeSpeech()` driven past the limit by a
+  caller's unvoiced overlap and `mbe_floattoshort()` on the loud streams' floats at 0.95 of full scale,
+  reaching it); the AMBE and P25 `short`
+  entry points rounding their float twins' output, the ProVoice ones truncating, and both AMBE paths' muted
+  16-bit noise; the pitch the P25 frame wrappers store, hard and soft (within an ulp of DVSI's
+  pitch and no further from eq 46's than the law's largest offset, ProVoice's within an ulp of
+  eq 46's), and a repeat playing the repeated model's pitch, ProVoice's nominal one and P25's
+  DVSI's (`test_imbe_repeat_keeps_its_pitch`); and D-STAR tone streams against the fresh
+  start computed in double from its formula (`cos(2 pi F (t - 16) + p)`) past the first frame's
+  crossfade, within 3e-4 of the tone's amplitude, and against the public
+  `mbe_synthesizeTonefdstar()` continuing the phases the first frame set, bit for bit in an IEEE
+  build and within 1e-5 * (1 + peak) under fast-math, peak the largest magnitude of the reference
+  frame; in a build without tones, silence past the first frame's crossfade, by the samples' bits
+  (`test_frame_paths`)
 - golden PCM hash regression checks, by kernel ISA: `test_golden_pcm` runs the CPU probe's choice,
   `test_golden_pcm_sse2` and `test_golden_pcm_avx2` force either copy of a run-time AVX2 dispatch build
   and skip (exit 77) where the build or CPU cannot run it; `MBELIB_TEST_REQUIRE_AVX2=ON` makes the AVX2
   skip a failure
+- the public muting thresholds as the floats they store (`test_public_thresholds`): a caller built
+  apart from the library, with GCC in ISO C's excess-precision mode (`-fexcess-precision=standard`,
+  which the project's own targets never use), stores `MBE_MUTING_THRESHOLD_IMBE` and
+  `MBE_MUTING_THRESHOLD_AMBE` in a model and finds each neither above nor below its macro, as
+  `mbe_requiresMuting()` does, and the next float above it muting. It tells the two spellings apart
+  only where float constants are evaluated wider than float (the 32-bit x87 builds); with the
+  decimals 0.0875f or 0.096f it fails there
 - SIMD architecture detection checks, including where the AVX2 dispatch applies
 - run-time AVX2 dispatch (`test_cpu_dispatch`): the CPU probe against the compiler's CPU-feature
   runtime, the ISA selection rules, voiced oscillators that differ between SSE2 and AVX2 only within
@@ -46,7 +1205,29 @@ The CTest suite includes:
   `-march` or `MBELIB_ENABLE_NATIVE=OFF` turns it off; and a portable Release keeps its AVX2 copies
   when only Debug targets AVX2; one build directory reconfigured for `-m32` or (Clang) AArch64 probes
   the architecture again; a universal `CMAKE_OSX_ARCHITECTURES` off Apple keeps the dispatch; and the
-  parent's `CMAKE_OSX_ARCHITECTURES` is forwarded. Exported build settings (`CFLAGS`, `CL`, `CMAKE_GENERATOR`, ...)
+  parent's `CMAKE_OSX_ARCHITECTURES` is forwarded; with `CMAKE_C_EXTENSIONS=OFF` and `-std=c99` (and,
+  with GCC, `-fexcess-precision=standard`) in `CMAKE_C_FLAGS`, the library, a test, a tool and an
+  example still compile as GNU C99 and, with GCC, with `-fexcess-precision=fast` last, the installed
+  targets' files (found wherever the CMake version stages them) carry neither, a parent project's
+  own targets, declared before and after this one and linking either library, compile with the
+  dialect and excess-precision mode of a control target of the parent's that links nothing
+  (with GCC the parent's `CMAKE_C_FLAGS` ask for `-fexcess-precision=standard`, which the control
+  and every consumer must have last), and,
+  with GCC, `test_public_thresholds` has `-fexcess-precision=standard` last; with GCC, a
+  RelWithDebInfo (`-O2`) build of the static library with warnings as errors (GCC's `-O2` analysis
+  warns where `-O0` and `-O3` do not, and no other local configuration builds at `-O2`; skipped, with a note,
+  when the compiler command has flags of its own, which can turn those warnings off); and, with
+  GNU-style Clang only, a build with `-ffp-eval-method=double` in `CMAKE_C_FLAGS` builds and runs
+  `test_output_clip` (a bound spelled as an expression of float constants lies one float off the
+  library's limit there). It is skipped, with a note, when the compiler command has flags of its
+  own (an argument in `CMAKE_C_COMPILER_ARG1` that begins with `-`; a launcher and its compiler,
+  `ccache clang`, are forwarded) or, with `-std=gnu99` and `-ffp-eval-method=double`, cannot
+  compile a unit that requires `FLT_EVAL_METHOD` 1; once that unit compiles, a failure of the
+  configure, the build or the test fails the scenario.
+  That one build has warnings as errors off: it checks run-time behaviour, and Clang's
+  `-Wabsolute-value` under `-ffp-eval-method=double` fires on `fabsf()` of float expressions
+  on main, so warnings as errors stay on in every other build.
+  Exported build settings (`CFLAGS`, `CL`, `CMAKE_GENERATOR`, ...)
   are removed from the nested configures' environment
 - quality-tool filesystem helper checks (`test_quality_fs`, built with `MBELIB_BUILD_TOOLS=ON`)
 - quality-tool CLI alignment, accepted/rejected frame widths, and private output
@@ -269,20 +1450,28 @@ speed and bit-exactness checks.
 The soft ECC codebooks are immutable 32-bit codewords (32 KiB in all) in the
 original enumeration order, with the codeword bit of each data bit. Regenerate
 them with Python 3.10+ using `python3 tools/gen_ecc_codebooks.py >
-src/internal/mbe_ecc_codebooks.h`. Each decode builds small cost tables on the
-stack (data bits by enumeration index, parity bits by value) and starts from
-the cost of the codeword carrying the hard decision's data bits; it skips only
-codewords that cost more, so the result is exactly that of a full scan, ties
-included. SIMD builds screen candidates in groups of four (SSE2) or eight (AVX2),
-then resolve surviving candidates in enumeration order with the same exact
-integer scores and tie rules. AVX2 gathers pairs of 16-bit parity costs without
-reading beyond the cost table. Other targets use the scalar search. The search
-has no lazy initialization or shared mutable state; a portable x86-64 build
-only reads the run-time dispatch's cached ISA choice, which every thread
-computes identically. `test_ecc` checks every clean codeword, then compares
-1024 pseudo-random inputs per code against an independent oracle that scores
-every codeword, with zero, full, binary, single-bit, small tied, mostly
-confident and random confidences.
+src/internal/mbe_ecc_codebooks.h`. A decode starts from the codeword carrying
+the hard decision's data bits. A received word that is that codeword is
+returned at once: it costs nothing, and of the codewords that cost nothing it
+ranks first. Any other word is searched: the search builds small cost tables
+on the stack (data bits by enumeration index, parity bits by value), starts
+from that codeword's cost and skips only codewords that cost more, so the
+result is exactly that of a full scan, ties included. SIMD builds screen
+candidates in groups of four (SSE2) or eight (AVX2), then resolve surviving
+candidates in enumeration order with the same exact integer scores and tie
+rules. AVX2 gathers pairs of 16-bit parity costs without reading beyond the
+cost table. Other targets use the scalar search. The search has no lazy
+initialization or shared mutable state; a portable x86-64 build only reads the
+run-time dispatch's cached ISA choice, which every thread computes identically.
+`test_ecc` checks every clean codeword, at full confidence and under six
+confidence patterns (zero confidence among them, where other codewords can
+cost as little), then compares 1024 pseudo-random inputs per code against an
+independent oracle that scores every codeword, with zero, full, binary,
+single-bit, small tied, mostly confident and random confidences. It compares
+codewords with one to three different bits flipped at zero confidence, which
+are no codewords and so go through the search, against the same oracle, and
+checks a case in which the soft decision must override the hard decision
+although the received data bits agree with it.
 
 `test_simd_numerics` compares tone fits to direct trigonometric projection and
 an independent solver (relative tolerance 1e-9), and, where the target has
@@ -325,9 +1514,12 @@ seed. This oracle also runs on ARM32 and AArch64 under QEMU.
 
 These kernels now serve the public `mbe_synthesizeSpeechf()`. The codec paths
 render in subframes ([DVSI parity](dvsi-parity.md#synthesis-in-subframes)) with
-scalar loops: DVSI's 16-bit noise generator one sample at a time, and each
-pitch pulse's harmonics by rotation. They share the transform, the phase
-regeneration and the PCM conversion with the specification's rendering.
+scalar loops: each pitch pulse's harmonics by rotation, and DVSI's 16-bit noise
+generator, whose states a frame draws in eight lanes that each step eight
+states at once in 16-bit arithmetic (the same states in the same order:
+`test_unvoiced_subframes` compares a frame drawn from every state with the
+recurrence). They share the transform, the phase regeneration and the PCM
+conversion with the specification's rendering.
 
 On AVX2 compile targets, float kernels process eight lanes, including voiced
 oscillators, unvoiced windowing/overlap and PCM conversion. Portable x86-64
@@ -536,6 +1728,461 @@ at `8875729`. Portable is `MBELIB_ENABLE_NATIVE=OFF`, whose AVX2 kernel copies r
 | AMBE+2, hard | host-tuned | 4.662 us | 5.599 us | 20.1% |
 | IMBE, hard | host-tuned | 4.623 us | 5.463 us | 18.2% |
 
+### Clean soft blocks and noise generator lanes
+
+Two changes that compute what main computes, against main at `361e0c1`:
+
+- The soft ECC search returns a received word that is already the codeword of
+  the hard decision's data bits before it builds its cost tables. On a clean
+  stream that is every block.
+- A frame draws DVSI's noise in eight lanes of 16-bit states instead of one
+  chain of 240 dependent steps (`mbe_dvsi_noise_frame()`).
+
+Measured on a Ryzen 7 5800HS with GCC 16.2.1, Release with fast-math and LTO on
+both sides: `bench_replay hard|soft <codec> 10 5` on DVSI's `dam` (ProVoice: the
+same speech encoded to IMBE parameter rows and reframed), the median of seven
+alternating baseline/candidate invocations pinned to one CPU. Soft replay uses
+confidence 255. Portable is `MBELIB_ENABLE_NATIVE=OFF`.
+
+| Complete frame | Build | Before | After | Time reduction |
+| --- | --- | ---: | ---: | ---: |
+| D-STAR, hard decode | portable | 6.475 us | 6.194 us | 4.3% |
+| AMBE+2, hard decode | portable | 7.163 us | 6.919 us | 3.4% |
+| IMBE, hard decode | portable | 6.882 us | 6.641 us | 3.5% |
+| ProVoice, hard decode | portable | 7.444 us | 7.205 us | 3.2% |
+| D-STAR, soft decode | portable | 7.212 us | 6.444 us | 10.6% |
+| AMBE+2, soft decode | portable | 7.882 us | 7.135 us | 9.5% |
+| IMBE, soft decode | portable | 8.695 us | 6.977 us | 19.8% |
+| ProVoice, soft decode | portable | 9.070 us | 7.521 us | 17.1% |
+
+The host-tuned build takes 2.8-5.2% less for a hard decode and 11.1-22.5% less
+for a soft decode; Clang 23.1.5 with fast-math and LTO at `-march=x86-64-v3`
+takes 5.0-6.0% and 10.8-19.5% less. With errors in the stream fewer blocks
+arrive clean: on `dam_e5_hd` with mixed confidences a soft P25 decode takes
+6.0% less and a D-STAR one 4.3%. Encoding and TETRA decoding, which neither
+change touches, are the controls: within 0.5% with GCC, and within 1.5% with
+Clang, whose encode timings scatter more.
+
+Both changes are integer arithmetic and return what main returns for every
+input: the search returns the word its scan would have returned, and the lanes
+hold the generator's own states, which a frame converts to the same samples
+(`test_ecc`, `test_unvoiced_subframes`). What an edit can still move is how a
+compiler treats the float code around it, so main and the change were built
+alike in eight configurations (GCC portable and host-tuned with fast-math and
+LTO, GCC with IEEE math and LTO, Clang with fast-math and LTO at
+`-march=x86-64-v3`, and x87 arithmetic in a 32-bit build and in a 64-bit build
+with `-mfpmath=387`, each at `-O3` and at `-O2`) and compared in each:
+
+- The code of the shared library (the four builds with LTO) or of the
+  library's objects (the others), function by function, with alignment
+  padding, addresses and pc-relative displacements set aside, so not the
+  constants an instruction loads: the soft search differs, and so do the
+  functions that draw or skip a frame's noise and the one that holds the
+  unvoiced subframe synthesis, the last in no float arithmetic, only in the
+  integer conversions of the noise samples and the noise state. No other
+  function does, except that the host-tuned build keeps two spilled vector
+  registers of the D-STAR encoder in exchanged stack slots.
+- All 321 DVSI frame streams and four ProVoice streams: 313 decoded with hard
+  and with soft decisions (confidences running through every value, zero
+  included) and DVSI's 12 soft-decision vectors with their own. These 638
+  decodes, 695,558 frames and 111,289,280 samples give the same float samples,
+  parameter bits, return values and `mbe_process_result` bit for bit, and the
+  same 64-bit hash of the three parameter sets after every frame.
+- The three encoders give the same parameter rows for all 97 DVSI inputs
+  (296,772 frames).
+
+A program that links the static library with LTO is optimized as a whole, and
+there an edit can move the compiler's choices in code far from it: the
+host-tuned `test_golden_pcm` specializes the FFT's twiddle setup on one side
+only, where a division by the transform size, a power of two, becomes a
+multiplication. The decode comparison was therefore repeated with the harness
+linked that way in the four LTO builds, with the same result, and `gen_golden`
+prints the same hashes on both sides in each. Output identity is thus what
+these comparisons observed, not a property every toolchain is bound to keep.
+The scalar, SSE2 and AVX2 Debug golden hashes, which the suite checks, are
+unchanged.
+
+Left out, each measured on the same setup:
+
+- An encoder that sends a frame with no voiced band on its fixed grid taking
+  again only the magnitude estimate it reads there, where
+  `mbe_analysis_measure_at()` takes every per-harmonic measure (on `dam` 61%
+  of rate-33 frames are such frames): 2.7-3.9% less to encode, and the same
+  rows on all 296,772 DVSI frames in all eight configurations. But x87
+  rounding follows the compiler's inlining and register allocation, which the
+  change moves: in the 64-bit `-O2 -mfpmath=387` build the D-STAR encoder
+  sends other bits near decisions, on a voiced frame that is never measured
+  again among them.
+- The TETRA synthesis filter with its history in registers: 13% less for a
+  TETRA decode with GCC and 1% more with Clang, whose loop is the faster to
+  begin with (4.0 us a frame against 4.8).
+- An unvoiced subframe with no noise band skipping its forward transform and
+  shaping: 1.3-1.9% less for a hard decode, and the same samples on all the
+  streams above with portable GCC, host-tuned GCC and Clang. It does not raise
+  the inexact flag main raises there, and a model built by hand with a NaN
+  amplitude, which no codec path builds, renders differently.
+- The encoder's front-end filters with their state in locals: 3-5% less to
+  encode, and identical rows on all 296,772 DVSI frames, yet with portable GCC
+  five frames of a quiet 130 Hz tone in noise changed 3 D-STAR, 7 AMBE+2 and 47
+  IMBE bits: the vectorized loop on main rounds otherwise, and a decision of
+  the noise estimator turns on it.
+- One codebook row per SIMD lane in the joint AMBE vector search (7% less to
+  encode) and a band fit for pitch refinement without the outputs it discards
+  (3-5% less): identical on the DVSI inputs, different rows near decisions.
+- A memo of the previous frame's model per thread (6% less for a hard decode):
+  it depends on the rounding mode staying the same between calls, and two
+  streams decoded alternately on one thread lose it and pay 2.5%.
+- The response window of a pitch pulse by rotation instead of a cosine a
+  sample, and the low-band response as a rational function without `atan2`:
+  3-6% and 7-8% less for a hard decode, with PCM differing by up to 1.3e-5 and
+  1.2e-6 of full scale.
+
+Identical rows on a corpus do not show that a change to float code is exact
+where the compiler may round one expression differently in two places
+(fast-math, x87): a corpus seldom lands within a rounding error of a decision.
+The encoder candidates were therefore also compared at such decisions. For
+random pairs of three-frame inputs (noise, harmonic series, resonant noise,
+voiced onsets) the blend between the two is bisected to where main's bits
+change, and both builds encode every blend visited. In the x87 `-O2` build
+above, where the corpus rows are identical, that probe finds the fixed-grid
+estimates out within its first pair; in the five configurations it was run in
+before, it passed them (about 145,000 inputs per encoder in each 64-bit one).
+It does not aim at a decision that acts through encoder state some frames
+later, and it passed the front-end filters, which an input built for one
+decision then broke. So passing it in one configuration says nothing of
+another, and passing it in all would not show exactness.
+
+### Phase regeneration and pitch
+
+The codec paths regenerate voiced phases from each frame's decoded `log2Ml`
+([DVSI parity](dvsi-parity.md#phase-regeneration)) in a scalar loop of their
+own (`mbe_regenerate_phases_log2()`), where they used the vector-batched kernel
+that `mbe_synthesizeSpeechf()` keeps; P25 also computes its pitch offset in
+double for each frame ([DVSI parity](dvsi-parity.md#p25-pitch)). Measured on a
+Ryzen 7 5800HS with GCC 16.2.1, Release with fast-math and LTO on both sides,
+portable (`MBELIB_ENABLE_NATIVE=OFF`): `bench_replay hard <codec> 10 5` on
+DVSI's `dam`, the median of seven alternating invocations pinned to CPU 6, the
+branch's code at `3e0c6ce` (with the review fixes: the D-STAR path's explicit
+amplitudes, the overlap guards) against main at `7fb5ca6`. An earlier
+measurement of `37f899a`, before those fixes, gave 3.0%, 3.3% and 4.0%.
+
+| Complete frame decode | Build | Before | After | Time added |
+| --- | --- | ---: | ---: | ---: |
+| D-STAR, hard | portable | 6.066 us | 6.263 us | 3.2% |
+| AMBE+2, hard | portable | 6.733 us | 6.964 us | 3.4% |
+| IMBE, hard | portable | 6.449 us | 6.667 us | 3.4% |
+
+The seven invocations ran from 6.047 to 6.418, 6.713 to 6.745 and 6.431 to
+6.489 us on main and from 6.239 to 6.292, 6.939 to 7.008 and 6.662 to 6.705 us
+now. The ranges do not overlap for AMBE+2 and IMBE. For D-STAR they do, by one
+invocation of main at 6.418 us, above every invocation of the branch; main's
+other six ran from 6.047 to 6.070 us, below all of the branch's.
+
+### Tones and the octave step
+
+The tone model change adds three things to a decode ([DVSI
+parity](dvsi-parity.md#november-2026-tones-and-the-octave-step)): the octave
+step of the pulse train, a test of every P25 voice frame against the P25 tone
+table (`imbe_tone_word()`), and the tone model of the frames that pass. The
+tone test first looks the frame's pitch code up in an index of the table's
+rows (`imbe_tone_first_row`): a code with no row returns at once, and the scan
+covers only the rows of the frame's code. Measured as for the phase
+regeneration above, `bench_replay hard <codec> 60 5` on `dam` (which holds no
+tone), seven alternating invocations pinned to CPU 6, medians, Release with
+SIMD, fast-math and LTO, portable: the head of PR #196 (`fac0111`) against the
+change set before the index (`b58d91d`) and with it (`3d84280`).
+
+| Complete frame decode | `fac0111` | `b58d91d` | `3d84280` | Change set |
+| --- | ---: | ---: | ---: | ---: |
+| D-STAR, hard | 6.389 us | 6.351 us | 6.354 us | -0.5% |
+| AMBE+2, hard | 7.053 us | 7.086 us | 7.074 us | +0.3% |
+| IMBE, hard | 6.768 us | 6.863 us | 6.777 us | +0.1% |
+
+The seven invocations ran from 6.269 to 6.424, 6.986 to 7.161 and 6.696 to
+6.801 us on `fac0111`, from 6.299 to 6.388, 6.997 to 7.198 and 6.776 to 6.914
+us on `b58d91d`, and from 6.309 to 6.472, 6.998 to 7.187 and 6.709 to 6.807 us
+with the index. With the index every codec's median is within 0.6% of
+`fac0111`'s (D-STAR -0.55%, shown rounded in the table) and the ranges
+overlap. Before the index IMBE's median was 1.4%
+higher, with ranges that also overlapped (6.696 to 6.801 against 6.776 to
+6.914 us), so this measurement does not isolate the cost of the table scan.
+The index leaves every decode unchanged: the scoreboard's hashes
+of all 255 decodes of DVSI's bits on the development, validation, tone and
+channel-error partitions, and of the 75 encodings of the speech vectors, are
+those of `b58d91d`.
+
+### Mid-frame voicing
+
+The mid-frame voicing change ([DVSI
+parity](dvsi-parity.md#november-2026-mid-frame-voicing)) adds the P25 onset
+columns to the mid-frame model of a P25 or ProVoice frame after a frame with no
+voiced band, and a row lookup to that of rate 33's V/UV rows 13 and 17.
+Measured with `bench_replay hard <codec> 60 5` on the `dam` stream of each
+codec, seven alternating invocations pinned to CPU 6, a portable Release build
+with SIMD, fast-math and LTO, `cc272ef` (the tone model change before its
+review's fixes) against the change set on it, before the change set was moved
+onto `c2ba220`, on a machine busy with other work (load 1.5 to 2.5). Medians,
+with the range of the seven invocations:
+
+| Complete frame decode | `cc272ef` | Mid-frame voicing | Change |
+| --- | ---: | ---: | ---: |
+| D-STAR, hard | 6.612 us (6.533 to 6.657) | 6.633 us (6.587 to 6.869) | +0.3% |
+| AMBE+2, hard | 7.373 us (6.979 to 7.832) | 7.279 us (6.994 to 7.380) | -1.3% |
+| IMBE, hard | 6.748 us (6.715 to 7.201) | 6.725 us (6.706 to 6.753) | -0.3% |
+
+The ranges overlap in every codec: no cost is measurable this way.
+
+### Rate 33's mid-frame pitch wave
+
+Rate 33's mid-frame pitch wave ([DVSI
+parity](dvsi-parity.md#november-2026-rate-33s-mid-frame-pitch-wave)) adds, to
+the mid-frame model between two voiced rate-33 frames of different pitch, one
+`log2`, `cos` and `sin` in double for each of the two frames. Measured with
+`bench_replay hard <codec> 60 5` on the `dam` stream of each codec, seven
+alternating invocations pinned to CPU 6, a portable Release build with SIMD,
+fast-math and LTO (GCC 16.2.1, Ryzen 7 5800HS), `dac6d14` against `d08ea39`,
+on a machine busy with other work (load 1.7 to 2.0). D-STAR and IMBE, which
+the change does not reach, are controls. Medians, with the range of the seven
+invocations:
+
+| Complete frame decode | `dac6d14` | Mid-frame pitch wave | Change |
+| --- | ---: | ---: | ---: |
+| AMBE+2, hard | 7.174 us (7.045 to 7.384) | 7.238 us (7.061 to 7.529) | +0.9% |
+| D-STAR, hard | 6.438 us (6.375 to 6.817) | 6.411 us (6.356 to 6.554) | -0.4% |
+| IMBE, hard | 6.884 us (6.809 to 7.248) | 6.911 us (6.841 to 7.410) | +0.4% |
+
+The ranges overlap in every codec: no cost is measurable this way. The D-STAR
+and IMBE checksums are the same in both builds, the AMBE+2 ones differ.
+
+### Mid-frame voicing by columns
+
+The mid-frame columns change ([DVSI
+parity](dvsi-parity.md#november-2026-mid-frame-voicing-by-columns)) samples each
+of the two frames' voicing at eight 500 Hz columns and reads each changing band's
+two columns, in D-STAR's and P25's renderings. Measured with `bench_replay hard
+<codec> 60 5` on the `dam` stream of each codec, seven alternating invocations
+pinned to CPU 6, a portable Release build with SIMD, fast-math and LTO (GCC
+16.2.1, Ryzen 7 5800HS), `c3c6d42` against `e9cf77c`, on a machine busy with
+other work (one-minute load 1.7 to 2.1). AMBE+2, which the change does not
+reach, is a control. Medians, with the range of the seven invocations:
+
+| Complete frame decode | `c3c6d42` | Mid-frame columns | Change |
+| --- | ---: | ---: | ---: |
+| D-STAR, hard | 6.410 us (6.368 to 7.118) | 6.537 us (6.481 to 7.016) | +2.0% |
+| IMBE, hard | 7.236 us (7.006 to 7.331) | 7.298 us (7.186 to 7.455) | +0.9% |
+| AMBE+2, hard | 7.443 us (7.196 to 7.655) | 7.321 us (7.171 to 7.552) | -1.6% |
+
+The ranges overlap in every codec; the control moves by 1.6%, so a cost of the
+D-STAR and IMBE changes is not resolved this way. The AMBE+2 checksums are the
+same in both builds, the D-STAR and IMBE ones differ.
+
+### The pulsed state
+
+The pulsed state ([DVSI
+parity](dvsi-parity.md#november-2026-the-pulsed-state)) tests each model with no voiced band of a
+D-STAR or P25 frame for a reserved code (a range check on the pitch, and the decoder's own pitch
+function only when the pitch lies in the codes' range: most such models have no code), in P25 also
+for the pitch code that steps the validity counter (the decoder's pitch function for every pitch in
+the range of the 208 codes), and renders the pulses and the pulsed bands'
+setup where a model has them. Measured with `bench_replay hard <codec> 60 5` on the `dam` stream of each
+codec, seven alternating invocations pinned to CPU 6, a portable Release build with SIMD, fast-math
+and LTO (GCC 16.2.1, Ryzen 7 5800HS). AMBE+2's output is the same in every build (its checksums
+agree), but its timed path runs the changed code too (`prepare_frame()`, `pulsed_frame()`, three
+more `prepare_render()` calls and the state store): it is not an untouched control. Medians, with
+the range of the seven invocations. First, `74126a3` against `d3fb70f` (one-minute load 1.5 falling
+to 1.1):
+
+| Complete frame decode | `74126a3` | Pulsed state | Change |
+| --- | ---: | ---: | ---: |
+| D-STAR, hard | 6.454 us (6.445 to 6.482) | 6.816 us (6.791 to 6.880) | +5.6% |
+| IMBE, hard | 6.864 us (6.850 to 6.959) | 7.246 us (7.211 to 7.307) | +5.6% |
+| AMBE+2, hard | 7.032 us (7.013 to 7.056) | 7.092 us (7.088 to 7.241) | +0.9% |
+
+The ranges do not overlap in any of the three; AMBE+2's +0.9% has no examined cause. Under
+callgrind, the P25 `dam` stream run once in the same builds executes 265.4 million instructions
+before and 272.1 million (+2.5%) after: most of the difference is the rendering of the emitted
+pulses and the setup of the pulsed bands' oscillators, and the code tests; why the time rises more
+than the instructions was not examined.
+
+After the review, twice, the three builds alternating, `74126a3`, `d3fb70f` and the final code with
+P25's validity counter (one-minute load about 1.0); each cell the two runs' medians:
+
+| Complete frame decode | `74126a3` | `d3fb70f` | Final | Change, final |
+| --- | ---: | ---: | ---: | ---: |
+| D-STAR, hard | 6.442, 6.454 us | 6.695, 6.697 us | 6.682, 6.692 us | +3.7%, +3.7% |
+| IMBE, hard | 6.851, 6.849 us | 7.121, 7.146 us | 7.227, 7.180 us | +5.5%, +4.8% |
+| AMBE+2, hard | 7.022, 7.014 us | 7.032, 7.014 us | 7.020, 7.016 us | 0.0%, 0.0% |
+
+Against `74126a3` the ranges do not overlap in D-STAR or IMBE and do in AMBE+2, whose +0.9% of the
+first run does not recur. Against `d3fb70f` the final code's ranges overlap in D-STAR and AMBE+2;
+in IMBE the first run has it 1.5% above with the ranges apart (7.100 to 7.146 against 7.175 to
+7.252 us) and the second 0.5% above with them overlapping (7.109 to 7.190 against 7.162 to 7.318
+us): these give no bound on the counter's own cost. The checksums of `d3fb70f` and the final code are the
+same in all three codecs.
+
+### Rate 33's pulsed rows
+
+Rate 33's pulsed rows ([DVSI parity](dvsi-parity.md#november-2026-rate-33s-pulsed-rows)) read a
+frame's word and the last frame's slot, test the band-grid model, and render up to three pulses
+where a frame of V/UV rows 18 to 31 has them; every subframe rendering runs `pulsed_rows()` and the
+slot's store. Measured with `bench_replay hard <codec> 60 5` on DVSI's `dam` stream of each codec
+(`mbe_quality_reframe --from-dvsi`), seven alternating invocations pinned to CPU 6, a portable
+Release build with SIMD, fast-math and LTO (GCC 16.2.1), `2b6b6c2` against `1bc657f`, twice, with a
+browser open (one-minute load 1.2 to 1.5). Medians, with the range of the seven invocations' medians:
+
+| Complete frame decode | `2b6b6c2` | Pulsed rows | Change |
+| --- | ---: | ---: | ---: |
+| AMBE+2, hard | 7.308 us (7.162 to 7.592); 7.153 us (7.126 to 7.544) | 7.420 us (7.369 to 7.533); 7.411 us (7.358 to 7.792) | +1.5%; +3.6% |
+| D-STAR, hard | 6.847 us (6.801 to 6.890); 6.893 us (6.815 to 7.102) | 6.906 us (6.826 to 7.094); 6.882 us (6.808 to 7.084) | +0.9%; -0.2% |
+| IMBE, hard | 7.479 us (7.337 to 7.785); 7.392 us (7.353 to 7.571) | 7.390 us (7.305 to 7.823); 7.366 us (7.308 to 7.493) | -1.2%; -0.4% |
+
+The ranges overlap in every row; D-STAR's and IMBE's checksums are the same in both builds (their
+outputs equal), AMBE+2's differ (its decode changes). The runs give no bound tighter than that
+spread on the change's cost.
+
+### DVSI's low band
+
+DVSI's low band ([DVSI parity](dvsi-parity.md#november-2026-dvsis-low-band)) gives every voiced and
+pulsed harmonic of D-STAR's, P25's and rate 33's renderings the third-order filter's gain and phase
+(three double-precision functions per harmonic of each model, against one before) and the cut's
+comparison, and every frame the tracker's step. Measured with `bench_replay hard <codec> 60 5` on
+DVSI's `dam` stream of each codec, seven alternating invocations pinned to CPU 6, a portable Release
+build with SIMD, fast-math and LTO (GCC 16.2.1), `9a101f8` against `0e3463e` (one-minute load 1.6 to
+4.2 during the run):
+
+| Complete frame decode | `9a101f8` | Low band | Change |
+| --- | ---: | ---: | ---: |
+| AMBE+2, hard | 7.345 us (7.327 to 7.682) | 7.650 us (7.582 to 7.970) | +4.2% |
+| D-STAR, hard | 6.809 us (6.791 to 7.078) | 7.100 us (7.037 to 7.192) | +4.3% |
+| IMBE, hard | 7.279 us (7.231 to 7.574) | 7.528 us (7.492 to 7.560) | +3.4% |
+
+The ranges overlap a little in each row; every checksum differs (every decode changes). Timed again
+after the review's fixes (`c449a2d`, the same checksums as `0e3463e`), with the machine loaded by
+other work (one-minute load 8 to 13), medians of the seven invocations' medians: AMBE+2 10.804 →
+10.516 us (-2.7%), D-STAR 8.734 → 9.266 (+6.1%), IMBE 8.818 → 9.299 (+5.5%), the ranges overlapping
+widely; under that load these say nothing finer than the first run.
+
+### AMBE block lengths at 20 harmonics
+
+The block lengths at 20 harmonics ([DVSI parity](dvsi-parity.md#november-2026-the-ambe-block-lengths-at-20-harmonics))
+change one row of a table. Measured with `bench_replay hard <codec> 60 5` on DVSI's `dam`
+stream of each codec and with `bench_encode`, seven alternating invocations pinned to CPU 6, a portable
+Release build with SIMD, fast-math and LTO (GCC 16.2.1), `f725a66` against `59dddb3` (one-minute load 5.4
+to 8.8 during the run, other builds running):
+
+| Median per frame | `f725a66` | Block lengths | Change |
+| --- | ---: | ---: | ---: |
+| AMBE+2 decode, hard | 8.167 us (8.067 to 8.478) | 8.157 us (8.096 to 8.269) | -0.1% |
+| D-STAR decode, hard | 7.723 us (7.520 to 9.698) | 7.701 us (7.558 to 9.414) | -0.3% |
+| IMBE decode, hard | 8.094 us (7.987 to 12.848) | 8.057 us (7.998 to 11.348) | -0.5% |
+| D-STAR encode | 30.32 us (29.61 to 31.71) | 30.16 us (29.66 to 30.44) | -0.5% |
+| AMBE+2 encode | 31.55 us (30.67 to 31.92) | 31.42 us (30.48 to 31.79) | -0.4% |
+| IMBE encode | 15.18 us (14.77 to 15.25) | 15.16 us (14.75 to 15.19) | -0.1% |
+
+Timed before the merge of the branch below's final head (`e345239`, whose decodes equal `f725a66`'s on every permitted vector). The ranges overlap in every row: no resolvable cost under that load, not a bound (the D-STAR encoder's -0.53% is the largest change); the D-STAR and AMBE+2 checksums differ (the `dam` streams hold frames of
+20 harmonics), the IMBE ones are equal. An earlier run under heavier load (10 to 20) scattered by -6.7% to
++1.9%, the unchanged IMBE decode by -5.3%.
+
+### Four rules of DVSI's P25 decoder
+
+The four rules of DVSI's P25 decoder ([DVSI
+parity](dvsi-parity.md#november-2026-four-rules-of-dvsis-p25-decoder)) replace the old law's three
+double-precision functions per code with an integer quotient, add a few double-precision functions
+per mid-frame model of two voiced P25 models, one double-precision logarithm per model for the phase
+step, and the column reading of P25's two own models. Measured with `bench_replay hard <codec> 60 5`
+on DVSI's `dam` stream of each codec, seven alternating invocations pinned to CPU 6, a portable
+Release build with SIMD, fast-math and LTO (GCC 16.2.1), `f725a66` against each rule's commit (rules
+2 to 4 measured on their first forms, which differ from the commits only in how `mid_pitch()` nests
+its branches), taken under load (the one-minute load averages read during the four runs 10.88,
+9.64, 7.71 and 9.67; other builds and tests running):
+
+| Complete frame decode | `f725a66` | Grid | Parabola | Phase step | Own columns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IMBE, hard | 8.558 us | 8.358 (-2.3%) | 9.191 (+7.4%) | 8.213 (-4.0%) | 8.698 (+1.6%) |
+| D-STAR, hard (control) | 8.171 us | 8.093 (-1.0%) | 7.774 (-4.9%) | 7.854 (-3.9%) | 8.664 (+6.0%) |
+| AMBE+2, hard (control) | 8.478 us | 8.506 (+0.3%) | 8.420 (-0.7%) | 8.601 (+1.5%) | 8.448 (-0.4%) |
+
+The controls' checksums are the same in every build (their outputs equal), IMBE's differ (its decode
+changes). The controls, whose decodes do not change, moved by as much as IMBE (D-STAR -4.9% to
++6.0%), and an intermediate IMBE build by +7.4%: under that load the runs do not bound the change's
+cost, which is unresolved. A source of extra work worth measuring under controlled load:
+`p25_column_band_state()` asks both frames whether they are read by the columns for every harmonic
+(a scan of each model's voicing and the tone model's test), though the answers are constant over the
+frame; computing them once per frame moved P25's samples in the 32-bit Release build (x87), so it
+was reverted. The fix round's additions (the tone model's test through the decoder, the pulse
+train's grid test for each interval between two voiced models) were not timed.
+
+### P25's quiet frames
+
+P25's quiet frames ([DVSI parity](dvsi-parity.md#november-2026-p25s-quiet-frames)) add, per P25 frame,
+one pass over its log2 magnitudes and, on a frame under the knee, one `exp2()` and one product per
+magnitude. The figures below were measured on the change set's first form (`dea6b39`, truncating output);
+the final form's stored binary64 steps and P25's rounding conversion were not timed apart. Measured with `bench_replay hard imbe7200 60 5` on DVSI's `dam` stream and on its `dam80`
+stream (nearly every frame under the knee), seven alternating invocations pinned to CPU 6, a portable
+Release build with SIMD, fast-math and LTO (GCC 16.2.1), `e345239` against `c521634` (library
+`dea6b39`; one-minute load 0.6 to 1.6 during the run):
+
+| Complete frame decode | `e345239` | Quiet frames | Change |
+| --- | ---: | ---: | ---: |
+| IMBE, hard, `dam` | 7.836 us (7.698 to 7.918) | 7.859 us (7.813 to 7.927) | +0.3% |
+| IMBE, hard, `dam80` | 7.358 us (7.290 to 7.424) | 7.381 us (7.255 to 7.430) | +0.3% |
+
+The ranges overlap in both rows: no cost is resolved. Every checksum differs (both streams hold quiet
+frames).
+
+### P25's tone path
+
+P25's tone path ([DVSI parity](dvsi-parity.md#november-2026-p25s-tone-path)) scans, per P25 voice
+frame, the tone rows of its code's group of four instead of its own code's; a frame whose group holds
+no row returns after one lookup. Measured with `bench_replay hard imbe7200 60 5` on DVSI's `dam`
+stream (no frame passes a row) and on its `dtmf` stream, seven alternating invocations pinned to CPU
+6, a portable Release build with SIMD, fast-math and LTO, `7c6a506` against `edc36e0` (one-minute load
+4.9 to 6.4 during the run, another job on the machine):
+
+| Complete frame decode | `7c6a506` | Tone path | Change |
+| --- | ---: | ---: | ---: |
+| IMBE, hard, `dam` | 9.054 us (8.728 to 13.977) | 8.905 us (8.727 to 14.255) | -1.6% |
+| IMBE, hard, `dtmf` | 5.582 us (5.543 to 5.878) | 5.507 us (5.387 to 5.745) | -1.3% |
+
+The ranges overlap in both rows: no cost is resolved. `dam`'s checksum is the same in both builds.
+The fix round's take test runs only on a frame whose word names a call-progress row (one pass over
+its L magnitudes before the enhancement); it was not timed apart. Mutations of the change set:
+The list as run: on `f536c29`, 32 mutations and an unmutated control, each built in Debug (one also
+in a fast-math LTO Release build) with `test_p25_tones`, `test_subframe_synthesis` and
+`test_golden_pcm` run; on `3873a62`, two more (`-0` allowed, the post-tone mid-frame magnitudes
+halved), the post-render check's removal again and the control. Each fails a named test unless said
+(the test function, or the helper whose assertion fails, in brackets):
+
+- the frame-after rule on the mark alone (`test_untrusted_call_progress_states`; `run_waveform`), in
+  every rendering and in D-STAR's (`test_current_marks_after_tone_model`;
+  `test_p25_tone_model_forgeries`), in rate 33's (`test_current_marks_after_tone_model`), not in
+  `mbe_advance_subframes()` (`assert_advance_as_render`), not on a frame with no voiced band
+  (`test_current_marks_after_tone_model`; `run_waveform`), not after a repeat
+  (`test_progress_levels_ladder`); the previous-tone test after the current `PREVIOUS_HELD`
+  (`test_current_marks_after_tone_model`); the post-tone mid-frame magnitudes halved (`require`;
+  `run_waveform`; `test_golden_pcm`);
+- a call-progress row at one amplitude (`assert_repeat_is_speech`; `test_golden_pcm`), its limit at the
+  dual tones' (`test_call_progress_rows`), the group for a DTMF row, one code wider below or above, the
+  word holding the row's code, the pitch played the row's code's (`test_call_progress_groups`, the last
+  two `test_golden_pcm` too); the call-progress model exempt from the quiet gain and the one-amplitude
+  models taking it, the enhancement of the two harmonics alone (`test_tone_models_and_the_quiet_gain`,
+  the first and last `test_golden_pcm` too), the unvoiced factor left out (`test_call_progress_rows`);
+- the take test: the log2 check removed, the other magnitudes' upper bound removed, any class of
+  other magnitude, `-0` allowed, the voicing's value check or band check removed, the band voicing
+  read at the harmonic (`assert_repeat_is_speech`); the tone magnitudes' lower or upper bound removed
+  (`test_progress_levels_ladder`); the predicate's call-progress range removed
+  (`test_untrusted_call_progress_states`);
+- negative other magnitudes allowed: survives in Debug, where the enhancement's NaN refuses the tone
+  through the IEEE comparison, and fails in the fast-math LTO build (`assert_repeat_is_speech`);
+- surviving: the binary64 check of a level removed (the stored bounds keep every level 2^8 inside it:
+  unreachable), and the post-render check removed (no input is known that the take test passes and
+  the predicate then refuses; its removal with the tone upper bound's fails
+  `test_progress_levels_ladder`, which the upper bound's removal alone already does, so that is no
+  evidence about the check); the unmutated controls pass every test.
+
+34 mutations: 32 failing a named test (one only in the fast-math build), 2 surviving, the two
+unreachable checks.
+
 ## TETRA Conformance
 
 EN 300 395-4 tests a TETRA speech decoder bit for bit: TE1_46.CHD (138 little-endian 16-bit
@@ -706,6 +2353,16 @@ hard links and normalized not-yet-created output paths), or fewer than 256
 aligned samples fail with exit 2 **before output creation**. A negative codec
 status or nonfinite float PCM exits 3 with the frame index.
 
+The 16-bit PCM written and measured comes from the codec's own public `short`
+entry points, run over the same rows from a second, separately initialized and
+seeded state after the float pass, so it is what a caller of those entry points
+gets (the D-STAR, AMBE 3600x2450 and P25 ones round to nearest, the ProVoice
+ones truncate; [DVSI parity](dvsi-parity.md#16-bit-output)). The float pass keeps
+supplying the statistics, the float diagnostics below and the `--params` dump.
+The two passes must agree on every frame's status, flags, error counts and
+parameter bits, or the tool exits 3. Up to 2.6.8 the tool converted the float
+output with `mbe_floattoshort()`.
+
 Schema-2 metrics preserve the original supported formulas:
 
 - `lag_samples` is the lag actually used. Optional `--lag-samples` accepts
@@ -760,10 +2417,18 @@ Schema-2 metrics preserve the original supported formulas:
   produces boundary index +16.61 dB and zero reference-matched join excess.
 - `float_nonfinite_samples`, `float_peak`, and `float_clip_samples` inspect
   **post-library-limiter, pre-int16** PCM, using bitwise finite classification
-  even under fast-math and the existing `(32767 * 0.95) / 7` threshold. They do
+  even under fast-math. `float_clip_samples` counts the samples at or beyond
+  the codec's own float limit: since the clip level, int16 full scale on the
+  D-STAR, P25 and AMBE 3600x2450 paths (`32767 / 7` and the float nearest
+  `-32768 / 7`), `(32767 * 0.95) / 7` on ProVoice's (`imbe7100`); before it,
+  `(32767 * 0.95) / 7` on every path. They do
   not reveal inaccessible pre-limiter peaks. PCM-input mode reports them null.
   `pcm_peak`, `pcm_rail_samples` (`abs(sample) >= 31128`), and
-  `pcm_max_rail_run` are measured before normalization. Tone/erasure/repeat/mute/
+  `pcm_max_rail_run` are measured before normalization. `pcm_rail_samples`
+  keeps its threshold, which declared gate sets read (`ours.pcm_rail_samples`,
+  `encoder.pcm_rail_samples`): on the D-STAR, P25 and AMBE 3600x2450 paths it
+  counts the samples at or above 95% of full scale, which since the clip level
+  are no rail. Tone/erasure/repeat/mute/
   silence frame counts and C0/protected/C4/total error sums retain process-result
   context; clips with any of them are not clean speech for the checkpoint gate.
 
@@ -1018,11 +2683,36 @@ $SB --tools build/tools-debug --out $Q/candidate --lags-from $JOINT \
   different tone. Single tones must agree within 10 Hz (they are 31.25 Hz
   apart); each dual-tone component within 25 Hz, since DVSI plays dual tones
   up to 20 Hz off nominal and neighbouring DTMF frequencies are 73 Hz or more
-  apart.
+  apart. Since 2.6.13 this library plays the frequencies DVSI's decoders play
+  for a rate-33 or D-STAR tone, and plays the P25 tones it recognises as DVSI's
+  decoder does, so a tone can also be compared with DVSI's decode sample for
+  sample, frame for frame at lag 0: the correlation of each steady tone frame
+  (a tone frame between two tone frames of the same tone, DVSI's output above
+  a level) and the residual of a tone's first frame and of the frame after a
+  tone. The scoreboard does not compute those; the figures in
+  [DVSI parity](dvsi-parity.md#november-2026-tones-and-the-octave-step) were
+  measured so with a local script, whose frame selection is stated there. Its
+  P25 tone frames are those its own implementation of the library's tone test
+  passes (both limits, 0.375 and 0.0235). That implementation is not a copy of
+  the library's classifier (it lacks the positive-normal test of the tone
+  magnitudes and adds 1e-12 to a denominator), but its selection agrees with
+  the library's test on every one of the 26,200 frames of the P25 tone
+  vectors. A selection made with another classifier counts other frames.
 - `--compare` adds paired per-vector deltas with bootstrap 95% intervals and the
   worst vector, and counts the baseline's speech vectors whose PCM changed
-  (a vector missing from the run counts as changed). Both runs are measured at
-  one lag per comparison, so a change that moves the evaluator's alignment
+  (`speech.pcm_changed_vectors`). Each tone vector's and each channel-error
+  vector's decode of DVSI's bits is hashed by its samples (`pcm_sha256`), and
+  each mode's tones and channel groups count the baseline's vectors whose
+  decode changed (`tone.pcm_changed_vectors`, `channel.pcm_changed_vectors`).
+  In all three counts a vector missing from the run, or without a hash in
+  either run, counts as changed, so a baseline scored by a version of the
+  script that recorded no hashes cannot pass an identity gate. A tone or
+  channel gate set's `speech.pcm_changed_vectors` check speaks only for the
+  speech vectors the run scored, counted against the baseline: a run whose
+  two reports leave out the same speech vectors passes it. That the speech
+  partitions are complete comes from evaluating the speech gate sets in the
+  same run, as the protocol does. Both runs are
+  measured at one lag per comparison, so a change that moves the evaluator's alignment
   search does not also move the samples measured: `--lags-from` takes the lags
   a scoreboard recorded (`lags` in each vector's entry, with the frame shift of
   the encoder-tone comparison), or, given two, their joint lags. Where the two
@@ -1040,11 +2730,89 @@ $SB --tools build/tools-debug --out $Q/candidate --lags-from $JOINT \
   at fixed lags and both runs scored every vector of its partition in every
   mode it gates, and a paired check fails when a metric was measured for a
   vector in only one of the two runs.
+  `changed_names` (on `tone.pcm_changed_vectors` or `channel.pcm_changed_vectors`)
+  holds the vectors whose two hashes differ, by name, to exactly the declared
+  list, where a count would let other vectors stand in for the declared ones,
+  and fails when any vector of the group lacks a hash in either run (the
+  counter counts such a vector as changed; the rule takes it as no measurement).
+  A paired check may list `require_vectors`: each named vector must be measured
+  in both runs, or the check fails (a metric missing from both runs for a
+  vector is not unpaired, and would otherwise only shrink the check's
+  denominator).
+  `encoder.rows_unhashed_vectors` counts, per mode, the speech vectors of either
+  run whose encoder-row hash is missing on either side: the row-change counter
+  skips a vector the baseline has no hash for, so an identity gate on encoder
+  rows holds this count to 0 too (tone encodings record no row hash).
   `all_no_increase` and `all_no_decrease` hold every vector to the limit, not
   just the mean, and a check's `min_coverage` fails it when its common frames
   are too few. A metric that neither run reports for a vector (as
   `waveform_corr_unshifted` at a lag past 32 samples) leaves that vector out
   of a check; `every_vector` fails the check instead.
+  A paired check needs its metric from both runs on every vector it covers,
+  so check the baseline's coverage of a metric before declaring a gate on it:
+  the P25 checks of `tone-model-tones` (the gate sets of the tone model change are
+  `tone-model-development`, `-validation`, `-tones`, `-channel` and `-final`)
+  fail on `knox_9`, whose P25 decode by the baseline has no steady tone window
+  the detector recognises, while the candidate's has
+  ([DVSI parity](dvsi-parity.md#november-2026-tones-and-the-octave-step)).
+  The gate sets of the mid-frame voicing change (`mid-voicing-development`,
+  `-validation`, `-tones`, `-channel` and `-final`) were declared after that
+  check: the description of `mid-voicing-tones` records, from the baseline's
+  own scoreboard, which tone metrics each vector can be measured on (`cp1`,
+  `cpvbad` and `dtmfvbad` have no steady tone window there, and `alert`, a
+  single tone with steady windows, has no balance; the description wrongly
+  puts `alert` with the three)
+  ([DVSI parity](dvsi-parity.md#november-2026-mid-frame-voicing)).
+  The gate sets of rate 33's mid-frame pitch wave (`r33-pitch-wave-development`,
+  `-validation`, `-tones`, `-channel` and `-final`, declared in `8942924`)
+  record their coverage the same way, `alert` with its single tone among the
+  vectors with no balance only, and check the tone measures in rate 33 alone,
+  D-STAR's and P25's tone decodes by their hashes
+  ([DVSI parity](dvsi-parity.md#november-2026-rate-33s-mid-frame-pitch-wave)).
+  The gate sets of the mid-frame columns change (`mid-columns-development`,
+  `-validation`, `-tones`, `-channel` and `-final`, declared in `3593e8c`)
+  require every vector in each paired check whose metric the baseline's own
+  scoreboard measured on every vector of the partition, record the coverage of
+  the others in their descriptions, and gate no channel-error vector on waveform
+  correlation (P25's falls with the change on the four hard-decision vectors and
+  rises on the four soft-decision ones, while a spectral distance on the loud
+  changed frames falls with hard decisions; the cause of the fall was not
+  established). A check on a metric that applies to part of a partition cannot
+  require every vector, so a vector that lost the metric in both runs would
+  pass it unnoticed; the results section gives this run's coverage
+  ([DVSI parity](dvsi-parity.md#november-2026-mid-frame-voicing-by-columns)).
+  The gate sets of the row-17 train change (`r33-row17-train-development`, `-validation`,
+  `-tones`, `-channel` and `-final`, declared in `6a32fb8`) gate rate 33's speech, tone and
+  channel measures, D-STAR's and P25's decodes by their hashes, and every encoder's rows; every
+  paired check of the development, validation and final sets requires every vector, and the
+  tones and channel sets record the coverage of the others; where their descriptions say more
+  than the checks (the channel distance's frame selection, the tones' encoder level population,
+  the encoder-row counter's skipping of a vector the baseline has no hash for, and what
+  validation's description says of a gain) is in the results section's notes
+  ([DVSI parity](dvsi-parity.md#november-2026-the-pulse-train-through-a-row-17-frame)). An
+  identity counter that skips a vector the baseline has no hash for (`encoder_row_changes()`)
+  needs its coverage checked with every scoring. Mutations of the change checked to fail the
+  tests: dropping the new condition fails `test_waveform_through_changes` (rate-33 rendering),
+  `test_train_through_row17`, `test_row17_mark_in_codec_states` and
+  `test_marks_act_in_their_own_rendering`; honouring the mark in every rendering fails
+  `test_row17_mark_in_codec_states` (in D-STAR's path and in P25's alone),
+  `test_marks_act_in_their_own_rendering` and `test_foreign_marks_in_history`; returning from
+  `mbe_advance_subframes()` at once after a rate-33 previous model marked 6, making row 15 start
+  early in the rate-33 rendering, and loading the phase of a previous model marked 6 without its
+  pulses each fail `test_train_through_row17` run alone (the last also
+  `test_waveform_through_changes`).
+  The gate sets of the pulsed state (`pulsed-state-development`, `-validation`, `-tones`,
+  `-channel` and `-final`, declared in `525d017`; `-final` scored once, on 2026-11-27, after the
+  two reviews and their fixes: passed, 18 of 18) gate D-STAR's and P25's speech, tone and channel
+  measures (a rise of the waveform correlation and a fall of the distance from DVSI's decode on the
+  development, validation and final partitions, the distance from the input allowed to rise within
+  a limit, the change's measured cost), rate 33's decodes by their hashes and every encoder's rows;
+  every paired check of the development, validation and final sets requires every vector, and the
+  tones and channel sets record the coverage of the others. Where their descriptions say more than
+  the checks or the measurements (the rule's exceptions for the mid-frame model, where the tone
+  decodes change, the alternatives they attribute to scratch library builds, what the channel and
+  tone selections exclude, and that they predate P25's validity counter) is in the results
+  section's notes ([DVSI parity](dvsi-parity.md#november-2026-the-pulsed-state)).
 
 `mbe_quality_eval --params frames.jsonl` writes one JSON record per frame:
 `bits` (the frame's parameter bits after FEC), `decoded` (the frame's own

@@ -5,7 +5,7 @@
 
 ```
  XRF076 (xrf076.xreflector-jp.org) ──DExtra UDP 30001──→ ESP32-S3 ─ link   : refl.c（リンク、3 秒ごとのキープアライブ、30 秒途切れたら再リンク）
-                                                     ├ player : 揺れ吸収バッファー（300 ms）→ AMBE 復号（ambe_codec.c, mbelib-neo 2.6.8）→ I2S
+                                                     ├ player : 揺れ吸収バッファー（300 ms）→ AMBE 復号（ambe_codec.c, mbelib-neo 2.6.14）→ I2S
                                                      ├ ui     : SSD1306（任意）、ロータリーエンコーダー（任意）
                                                      └ console: USB シリアルで設定（Wi-Fi・コールサイン・接続先・音量）
                                         I2S ──→ D/A ＋ アンプ（MAX98357A など）──→ スピーカー

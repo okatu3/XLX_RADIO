@@ -262,6 +262,7 @@ main(int argc, char** argv) {
 #include "ambe3600x2400_internal.h"
 #include "ambe_encoder.h"
 #include "encoder_test_support.h"
+#include "mbe_adaptive.h"
 #include "mbe_ecc.h"
 #include "mbe_encoder.h"
 #include "mbe_tone.h"
@@ -525,7 +526,8 @@ test_state_parity(mbe_ambe2400_encoder* enc) {
     int bad_frames = 0, voice = 0, first_bad = -1;
     float worst = 0;
     int worst_frame = -1, worst_l = -1;
-    int L_mism = 0, Vl_mism = 0, gamma_mism = 0, w0_mism = 0, log2_mism = 0, Ml_mism = 0;
+    int L_mism = 0, Vl_mism = 0, gamma_mism = 0, w0_mism = 0, log2_mism = 0, Ml_mism = 0, mark_mism = 0;
+    int unvoiced = 0, marked = 0;
     for (int f = 0; f < FRAMES; f++) {
         char d[49];
         unsigned char saved_prev[sizeof(e_prev)];
@@ -582,6 +584,14 @@ test_state_parity(mbe_ambe2400_encoder* enc) {
                 frame_bad = 1;
             }
         }
+        /* The frame mark (PHIl[0]), by bit pattern: b0 123, the fixed code of
+         * a frame with no voiced band, is marked MBE_FRAME_MARK_PITCH_ABSENT. */
+        if (!float_bits_equal(d_cur.PHIl[0], e_cur.PHIl[0])) {
+            mark_mism++;
+            frame_bad = 1;
+        }
+        unvoiced += enc_no_voiced_band(&d_cur);
+        marked += mbe_frame_mark(&d_cur) != MBE_FRAME_MARK_NONE;
         if (frame_bad) {
             bad_frames++;
             if (first_bad < 0) {
@@ -597,7 +607,9 @@ test_state_parity(mbe_ambe2400_encoder* enc) {
     printf("  bitwise w0 mismatches: %d\n", w0_mism);
     printf("  bitwise log2Ml mismatches: %d, bitwise Ml mismatches: %d\n", log2_mism, Ml_mism);
     printf("  worst |log2Ml| diff: %g (frame %d, l=%d)\n", worst, worst_frame, worst_l);
-    return bad_frames ? 1 : 0;
+    printf("  frame mark mismatches: %d; frames with no voiced band: %d, marked frames: %d\n", mark_mism, unvoiced,
+           marked);
+    return (bad_frames || unvoiced == 0) ? 1 : 0;
 }
 
 static int
@@ -881,12 +893,12 @@ test_gain_quantizer(void) {
             const float level = (2.0f * AmbePlusDg[k]) - 0.09f;
             gain_frame(&q, level);
             ambe_enc_quantize_gain(&q, t, &prev);
-            /* Dg[62] == Dg[63]: the nearest-first search keeps 62. */
-            if (q.b[2] != (k == 63 ? 62 : k) || fabsf(q.gamma_q - level) > 1e-5f) {
+            /* Every level is distinct (entry 63 lies above 62), so each maps to itself. */
+            if (q.b[2] != k || fabsf(q.gamma_q - level) > 1e-5f) {
                 printf("gain quantizer: level %d (gamma(-1) %.1f) gave %d\n", k, (double)priors[h], q.b[2]);
                 return 1;
             }
-            if (k < 62) {
+            if (k < 63) {
                 const float next = (2.0f * AmbePlusDg[k + 1]) - 0.09f;
                 const float mid = 0.5f * (level + next);
                 gain_frame(&q, mid - 1e-3f);
@@ -902,7 +914,7 @@ test_gain_quantizer(void) {
         }
         gain_frame(&q, 40.0f);
         ambe_enc_quantize_gain(&q, t, &prev);
-        if (q.b[2] != 62) {
+        if (q.b[2] != 63) {
             puts("gain quantizer: a gain above the top level did not clamp");
             return 1;
         }
@@ -1008,10 +1020,16 @@ dstar_f0(int b0) {
     return exp2(-4.24738 - 0.0217705 * (b0 + 0.5));
 }
 
-/* The decoder reconstructs w0 from b0 with the calibrated law across the voice
- * range, and sizes L like the AMBE+2 table: every harmonic at or below
- * 0.9254 x 4 kHz, the top harmonic DVSI's D-STAR decoder synthesizes. b0 124,
- * the silence frame, decodes as voice with the AMBE+2 silence model instead. */
+/* A check of the D-STAR DECODER that this encoder test keeps beside its own
+ * (the encoder's stored model is compared with the decoder's by bit pattern in
+ * test_state_parity()): the decoder sizes L from b0 with the calibrated law
+ * (the code's nominal pitch) across the voice range, like the AMBE+2 table:
+ * every harmonic at or below 0.9254 x 4 kHz, the top harmonic DVSI's D-STAR
+ * decoder synthesizes; it stores the fundamental the table gives the code, a
+ * whole number N of 2^-19 cycle per sample (here b0 13, 40, 76, 100 and 123),
+ * and the law's where the table has no entry (b0 0): test_params.c checks
+ * every code. b0 124, the silence frame, decodes as voice with the AMBE+2
+ * silence model instead. */
 static int
 test_pitch_law(void) {
     for (int code = 0; code <= 123; code++) {
@@ -1033,6 +1051,7 @@ test_pitch_law(void) {
         }
     }
     static const int codes[] = {0, 13, 40, 76, 100, 123};
+    static const int steps[] = {0, 22519, 14979, 8701, 6060, 4281};
     for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
         mbe_parms cur, prev, enhanced;
         char d[49] = {0};
@@ -1045,8 +1064,8 @@ test_pitch_law(void) {
             printf("pitch law: b0 %d did not decode as voice\n", codes[i]);
             return 1;
         }
-        double want = 2.0 * M_PI * dstar_f0(codes[i]);
-        if (fabs((double)cur.w0 / want - 1.0) > 1e-5) {
+        double want = (steps[i] != 0) ? 2.0 * M_PI * (double)steps[i] / 524288.0 : 2.0 * M_PI * dstar_f0(codes[i]);
+        if (!(fabs((double)cur.w0 / want - 1.0) <= ((steps[i] != 0) ? 1e-7 : 1e-5))) { /* a NaN fails */
             printf("pitch law: b0 %d gives w0 %.7f, want %.7f\n", codes[i], (double)cur.w0, want);
             return 1;
         }
@@ -1505,6 +1524,8 @@ static const struct enc_codec dstar_codec = {
     dstar_codec_process,
     "1110111111111111111110110010000000000000001111110",
     dstar_codec_tone_id,
+    NULL,
+    0.0,
 };
 
 /* Every tone index is written with the selector (bits 6..8) the decoder's
@@ -1890,6 +1911,7 @@ main(void) {
     fails += test_frame_single_bit_errors();
     fails += test_dv_bytes();
     fails += test_state_parity(enc);
+    fails += enc_test_stale_mark(&dstar_codec, enc);
     fails += test_prediction_boundaries(enc);
     fails += test_pitch_law();
     /* 400 Hz, the shortest analysed period, is b0 3; b0 0..2 reach 402..418 Hz. */
@@ -1912,6 +1934,11 @@ main(void) {
     fails += test_tone_bad_history(enc);
     fails += enc_test_call_progress(&dstar_codec, enc, 144);
     fails += enc_test_tone_edges(&dstar_codec, enc, 138);
+    {
+        /* A frame with no voiced band is sent at b0 123, 56 harmonics. */
+        const struct enc_unvoiced_code unvoiced = {b0_of, 123, 56};
+        fails += enc_test_unvoiced_code(&dstar_codec, enc, &unvoiced);
+    }
     mbe_ambe2400EncoderFree(enc);
     printf("%s\n", fails ? "SOME TESTS FAILED" : "ALL OK");
     return fails ? 1 : 0;

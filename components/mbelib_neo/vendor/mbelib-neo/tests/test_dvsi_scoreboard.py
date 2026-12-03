@@ -209,12 +209,20 @@ def check_configuration(board):
         seen |= set(names)
     gates = json.loads((Path(board.__file__).with_name("dvsi_gates.json")).read_text())
     rules = {"max", "min", "decrease", "increase", "no_increase", "no_decrease", "abs_delta_max",
-             "all_no_increase", "all_no_decrease"}
+             "all_no_increase", "all_no_decrease", "changed_names"}
     prefixes = ("ours.", "dvsi.", "vs_dvsi.", "pitch.", "encoder.", "tone.", "speech.", "channel.")
     for name, gate_set in gates.items():
         assert gate_set["partition"] in board.PARTITIONS, name
         for check in gate_set["checks"]:
             assert check["rule"] in rules, (name, check)
+            if "require_vectors" in check:
+                assert isinstance(check["require_vectors"], list) and check["require_vectors"], (name, check)
+                assert check["rule"] not in ("max", "min", "changed_names"), (name, check)
+            if check["rule"] == "changed_names":
+                # Only the tone and channel change counters keep the changed vectors' names.
+                assert check["metric"] in ("tone.pcm_changed_vectors", "channel.pcm_changed_vectors",
+                                           "channel.mute_changed_vectors"), (name, check)
+                assert isinstance(check["value"], list) and all(isinstance(v, str) for v in check["value"]), name
             assert check["metric"].startswith(prefixes), (name, check)
             modes = check["mode"] if isinstance(check["mode"], list) else [check["mode"]]
             assert set(modes) <= set(board.MODES), (name, check)
@@ -276,6 +284,241 @@ def check_tone_aggregation(board):
     counts = board.pcm_changes({"vectors": [after]}, {"vectors": [before]})
     assert counts == {"dstar": 1}, counts
     assert board.pcm_changes({"vectors": [before]}, {"vectors": [before]}) == {"dstar": 0}
+
+
+def check_decode_changes(board):
+    # Our decodes of DVSI's tone and channel bits are hashed and counted per mode in their own groups, as
+    # the speech PCM is in speech.pcm_changed_vectors.
+    def tone_result(mode, name, digest):
+        return {"mode": mode, "name": name, "partition": "tones", "pcm_sha256": digest,
+                "tone": {"level_abs_error_db": 0.2, "detector_agreement": 1.0}, "lags": {}}
+
+    def channel_result(mode, name, digest):
+        return {"mode": mode, "name": name, "partition": "channel", "kind": name.rsplit("_", 1)[1],
+                "pcm_sha256": digest, "channel": {"mute_agreement": 1.0}, "lags": {"clean_vs_dvsi": 0},
+                "frames": {"loud": [True] * 4, "dvsi_muted": [False] * 4, "muted": [False] * 4, "decoded": 4,
+                           "lsd": [1.0] * 4}}
+
+    speech = vector("dam", "development", 7.0, 0.88)
+    speech["ours"]["pcm_fnv1a"] = "0x00000001"
+    base = {"vectors": [speech, tone_result("dstar", "dtmf", "a" * 64), tone_result("dstar", "alltone", "b" * 64),
+                        tone_result("p25", "dtmf", "c" * 64), channel_result("dstar", "dam_e1_hd", "d" * 64),
+                        channel_result("dstar", "dam_e1_sd", "e" * 64), channel_result("p25", "dam_e1_hd", "f" * 64)]}
+
+    def changed(**digests):
+        run = json.loads(json.dumps(base))
+        for result in run["vectors"]:
+            key = f"{result['mode']}_{result['name']}"
+            if key in digests:
+                result["pcm_sha256"] = digests[key]
+        return run
+
+    def counted(run, baseline=base):
+        summary = board.aggregate(run["vectors"])
+        board.add_pcm_changes(summary, run, baseline)
+        board.add_decode_changes(summary, run, baseline)
+        return {group: {key: value for key, value in entry["mean"].items() if key.endswith("pcm_changed_vectors")}
+                for group, entry in summary.items()}
+
+    # Mute decisions frame by frame: a flipped decision, a changed length and missing decisions, by name.
+    flipped = json.loads(json.dumps(base))
+    for result in flipped["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+            result["frames"]["muted"][2] = True
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_sd":
+            result["frames"]["muted"].append(False)
+        if result["mode"] == "p25":
+            result.pop("frames", None)
+    assert board.mute_comparison(base, base) == {"dstar": ([], []), "p25": ([], [])}
+    # (A list longer than the frames decoded is no decision list: unmeasured.)
+    assert board.mute_comparison(flipped, base) == {"dstar": (["dam_e1_hd"], ["dam_e1_sd"]), "p25": ([], ["dam_e1_hd"])}
+    unchanged = {"partition": "channel", "checks": [{"mode": ["dstar", "p25"], "metric": "channel.mute_changed_vectors",
+                                                     "rule": "changed_names", "value": []}]}
+    for run, expected in ((base, True), (flipped, False)):
+        summary = board.aggregate(base["vectors"])
+        board.add_mute_changes(summary, run, base)
+        assert board.check_gates(unchanged, summary, {})[0] == expected
+    # A decision exchanged between two loud frames leaves the agreement share as it was; the names see it.
+    first, second = json.loads(json.dumps(base)), json.loads(json.dumps(base))
+    for run, frame in ((first, 0), (second, 1)):
+        for result in run["vectors"]:
+            if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+                result["frames"]["muted"][frame] = True
+    shares = [board.mute_metrics([True] * 4, [False] * 4, [frame == k for k in range(4)])["mute_agreement"]
+              for frame in (0, 1)]
+    assert shares[0] == shares[1], shares
+    assert board.mute_comparison(second, first)["dstar"] == (["dam_e1_hd"], [])
+    # A null decision is no decision: unmeasured, not unmuted, in the comparison and the common-frame distance.
+    nulled = json.loads(json.dumps(base))
+    for result in nulled["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+            result["frames"]["muted"][1] = None
+            nulled_result = result
+    assert board.mute_comparison(nulled, base)["dstar"] == ([], ["dam_e1_hd"])
+    assert board.channel_lsd(nulled_result) == ([None], None)
+    # Short decision lists, short alike in both runs, cover no whole vector: unmeasured, and the gate fails.
+    short = json.loads(json.dumps(base))
+    for result in short["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_sd":
+            result["frames"]["muted"].pop()
+            short_result = result
+    assert board.mute_comparison(short, short)["dstar"] == ([], ["dam_e1_sd"])
+    assert board.channel_lsd(short_result, short_result) == ([None, None], None)
+    summary = board.aggregate(base["vectors"])
+    board.add_mute_changes(summary, short, short)
+    assert not board.check_gates(unchanged, summary, {})[0]
+    # Missing or null frame records go through compare() as unmeasured vectors, with no exception: the common-frame
+    # distance is absent for them, and a check that requires them fails.
+    for damage in ("frames-null", "frames-missing", "muted-null", "muted-missing", "decoded-missing"):
+        broken = json.loads(json.dumps(base))
+        for result in broken["vectors"]:
+            if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+                if damage == "frames-null":
+                    result["frames"] = None
+                elif damage == "frames-missing":
+                    del result["frames"]
+                elif damage == "muted-null":
+                    result["frames"]["muted"] = None
+                elif damage == "muted-missing":
+                    del result["frames"]["muted"]
+                else:
+                    del result["frames"]["decoded"]
+        comparison = board.compare(base, broken)
+        paired = comparison["dstar/channel"].get("channel.hd.lsd_common_db", {}).get("paired", [])
+        assert "dam_e1_hd" not in paired, (damage, comparison["dstar/channel"])
+        required = {"partition": "channel", "checks": [{"mode": "dstar", "metric": "channel.hd.lsd_common_db",
+                                                        "rule": "abs_delta_max", "value": 0.0,
+                                                        "require_vectors": ["dam_e1_hd"]}]}
+        assert not board.check_gates(required, {}, comparison)[0], damage
+        assert board.mute_comparison(broken, base)["dstar"] == ([], ["dam_e1_hd"]), damage
+    # A malformed decode digest is no hash: unhashed, not a measured change.
+    for bad in ("", "0" * 63, "x" * 64, None):
+        assert board.decode_hash_comparison(changed(dstar_dam_e1_hd=bad), base, "channel")["dstar"] == (
+            [], ["dam_e1_hd"]), bad
+    # A non-finite measurement on either side, or a non-finite delta, is no paired measurement: the required check
+    # fails (unpaired) where the finite ones pass.
+    agreement = {"partition": "channel", "checks": [{"mode": "dstar", "metric": "channel.hd.mute_agreement",
+                                                     "rule": "all_no_decrease", "require_vectors": ["dam_e1_hd"]}]}
+    assert board.check_gates(agreement, {}, board.compare(base, base))[0]
+    for side in ("baseline", "candidate", "both-inf"):
+        nan_base, nan_run = json.loads(json.dumps(base)), json.loads(json.dumps(base))
+        for run, which in ((nan_base, "baseline"), (nan_run, "candidate")):
+            for result in run["vectors"]:
+                if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+                    if side == which:
+                        result["channel"]["mute_agreement"] = float("nan")
+                    elif side == "both-inf":
+                        result["channel"]["mute_agreement"] = float("inf")
+        comparison = board.compare(nan_run, nan_base)
+        assert "dam_e1_hd" not in comparison["dstar/channel"]["channel.hd.mute_agreement"].get("paired", []), side
+        assert not board.check_gates(agreement, {}, comparison)[0], side
+
+    same = counted(base)
+    assert same["dstar/tones"] == {"tone.pcm_changed_vectors": 0, "speech.pcm_changed_vectors": 0}, same
+    assert same["dstar/channel"] == {"channel.pcm_changed_vectors": 0, "speech.pcm_changed_vectors": 0}, same
+    assert same["p25/tones"] == {"tone.pcm_changed_vectors": 0}, same
+    assert same["p25/channel"] == {"channel.pcm_changed_vectors": 0}, same
+    # A changed tone decode is counted in its mode's tones group only, and the speech count stays 0.
+    tones = counted(changed(dstar_alltone="0" * 64))
+    assert tones["dstar/tones"] == {"tone.pcm_changed_vectors": 1, "speech.pcm_changed_vectors": 0}, tones
+    assert tones["dstar/channel"]["channel.pcm_changed_vectors"] == 0, tones
+    assert tones["p25/tones"]["tone.pcm_changed_vectors"] == 0, tones
+    # So is a changed channel decode, in its channel group.
+    channel = counted(changed(dstar_dam_e1_hd="0" * 64))
+    assert channel["dstar/channel"] == {"channel.pcm_changed_vectors": 1, "speech.pcm_changed_vectors": 0}, channel
+    assert channel["dstar/tones"]["tone.pcm_changed_vectors"] == 0, channel
+    channel = counted(changed(p25_dam_e1_hd="0" * 64))
+    assert channel["p25/channel"] == {"channel.pcm_changed_vectors": 1}, channel
+    assert channel["p25/tones"]["tone.pcm_changed_vectors"] == 0, channel
+    assert channel["dstar/channel"]["channel.pcm_changed_vectors"] == 0, channel
+    # A hash missing on either side, or a vector missing from the run, counts as changed: a baseline
+    # scored by a tool that recorded no hashes cannot pass.
+    assert board.decode_changes(changed(dstar_dtmf=None), base, "tones") == {"dstar": 1, "p25": 0}
+    assert board.decode_changes(base, changed(dstar_dam_e1_sd=None), "channel") == {"dstar": 1, "p25": 0}
+    unhashed = json.loads(json.dumps(base))
+    for result in unhashed["vectors"]:
+        result.pop("pcm_sha256", None)
+    assert board.decode_changes(unhashed, unhashed, "tones") == {"dstar": 2, "p25": 1}
+    assert board.decode_changes(unhashed, unhashed, "channel") == {"dstar": 2, "p25": 1}
+    partial = {"vectors": [v for v in base["vectors"] if v["name"] != "alltone"]}
+    assert board.decode_changes(partial, base, "tones") == {"dstar": 1, "p25": 0}
+    # The speech count reads speech vectors alone, whatever the tone and channel hashes do.
+    assert board.pcm_changes(changed(dstar_dtmf="0" * 64, p25_dam_e1_hd="0" * 64), base) == {"dstar": 0}
+    # The hashes stay out of the averaged and paired metrics.
+    for result in base["vectors"][1:]:
+        assert not any("sha256" in key for key in board.flatten(result)), result
+    comparison = board.compare(changed(dstar_alltone="0" * 64), base)
+    assert not any("sha256" in key or "pcm_changed" in key for group in comparison.values() for key in group)
+
+    # The row-grid gate sets hold the D-STAR and P25 tone and channel decodes to these counts.
+    declared = json.loads((Path(__file__).resolve().parents[1] / "tools/quality/dvsi_gates.json").read_text())
+    for name, partition, metric, key in (("r33-row-grid-tones", "tones", "tone.pcm_changed_vectors", "p25_dtmf"),
+                                         ("r33-row-grid-channel", "channel", "channel.pcm_changed_vectors",
+                                          "dstar_dam_e1_sd")):
+        gate = declared[name]
+        gate = dict(gate, checks=[check for check in gate["checks"] if check["metric"] == metric])
+        assert [check["mode"] for check in gate["checks"]] == [["dstar", "p25"]], (name, gate["checks"])
+        for run, expected in ((base, True), (changed(**{key: "0" * 64}), False)):
+            summary = board.aggregate(run["vectors"])
+            board.add_decode_changes(summary, run, base)
+            passed, lines = board.check_gates(gate, summary, {})
+            assert passed == expected, (name, lines)
+        assert any(line.startswith(f"FAIL {key.split('_')[0]}/{partition} {metric}") for line in lines), lines
+
+    # The changed_names rule: the counted vectors by name, exactly the declared ones.
+    assert board.decode_changed_names(changed(dstar_dam_e1_hd="0" * 64), base, "channel") == {
+        "dstar": ["dam_e1_hd"], "p25": []}
+    named = {"partition": "channel", "checks": [{"mode": "dstar", "metric": "channel.pcm_changed_vectors",
+                                                 "rule": "changed_names", "value": ["dam_e1_hd"]}]}
+    for run, expected in ((changed(dstar_dam_e1_hd="0" * 64), True), (base, False),
+                          (changed(dstar_dam_e1_sd="0" * 64), False),
+                          (changed(dstar_dam_e1_hd="0" * 64, dstar_dam_e1_sd="0" * 64), False)):
+        summary = board.aggregate(run["vectors"])
+        board.add_decode_changes(summary, run, base)
+        passed, lines = board.check_gates(named, summary, {})
+        assert passed == expected, lines
+    # Without the names (a summary nothing filled) the rule fails.
+    assert not board.check_gates(named, {}, {})[0]
+    # A missing hash is no measured change: identical decodes with the baseline's hash of the declared
+    # vector removed fail the rule (the identity counter still counts the vector).
+    unhashed_base = json.loads(json.dumps(base))
+    for result in unhashed_base["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_hd":
+            result.pop("pcm_sha256")
+    assert board.decode_changed_names(base, unhashed_base, "channel") == {"dstar": [], "p25": []}
+    assert board.decode_changes(base, unhashed_base, "channel") == {"dstar": 1, "p25": 0}
+    summary = board.aggregate(base["vectors"])
+    board.add_decode_changes(summary, base, unhashed_base)
+    passed, lines = board.check_gates(named, summary, {})
+    assert not passed and "unhashed=['dam_e1_hd']" in lines[-1], lines
+    # require_vectors: a paired check needs each named vector measured in both runs. With a metric removed
+    # from both runs for one vector (no longer unpaired), the check without the list passes on the other
+    # vector alone; with the list it fails.
+    two = json.loads(json.dumps(base))
+    two["vectors"].append(channel_result("dstar", "dam_e2_hd", "g" * 64))
+    agreement = {"partition": "channel", "checks": [{"mode": "dstar", "metric": "channel.hd.mute_agreement",
+                                                     "rule": "all_no_decrease"}]}
+    required = {"partition": "channel", "checks": [dict(agreement["checks"][0],
+                                                        require_vectors=["dam_e1_hd", "dam_e2_hd"])]}
+    assert board.check_gates(required, {}, board.compare(two, two))[0]
+    lacking = json.loads(json.dumps(two))
+    for result in lacking["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e2_hd":
+            del result["channel"]["mute_agreement"]
+    comparison = board.compare(lacking, lacking)
+    assert comparison["dstar/channel"]["channel.hd.mute_agreement"]["unpaired"] == []
+    assert board.check_gates(agreement, {}, comparison)[0]
+    passed, lines = board.check_gates(required, {}, comparison)
+    assert not passed and "no paired measurement for ['dam_e2_hd']" in lines[-1], lines
+    # Nor does a changed hash on the declared vector pass while another vector's hash is missing.
+    unhashed_other = json.loads(json.dumps(base))
+    for result in unhashed_other["vectors"]:
+        if result["mode"] == "dstar" and result["name"] == "dam_e1_sd":
+            result.pop("pcm_sha256")
+    run = changed(dstar_dam_e1_hd="0" * 64)
+    summary = board.aggregate(run["vectors"])
+    board.add_decode_changes(summary, run, unhashed_other)
+    assert not board.check_gates(named, summary, {})[0]
 
 
 def check_review_regressions(board):
@@ -408,6 +651,34 @@ def check_encoder_tones(board):
     assert board.encoder_row_changes(same, base) == {"dstar": 0}
     assert board.encoder_row_changes(changed, base) == {"dstar": 1}
     assert board.encoder_row_changes(missing, base) == {"dstar": 1}
+    # Hash coverage of the speech encodings: every speech vector of either run hashed on both sides.
+    def speech_encoded(name, digest, mode="r33", partition="development"):
+        result = {"mode": mode, "name": name, "partition": partition, "ours": {}, "encoder": {}}
+        if digest is not None:
+            result["encoder"]["rows_sha256"] = digest
+        return result
+    full = {"vectors": [speech_encoded("clean", "a" * 64), speech_encoded("t03", "b" * 64, partition="validation"),
+                        {"mode": "r33", "name": "dtmf", "partition": "tones", "tone": {}}]}
+    assert board.encoder_rows_unhashed(full, full) == {"r33": 0}
+    # The review's case: the baseline's hash of clean removed and the candidate's changed. The change
+    # counter skips the vector; the coverage counter does not.
+    no_base_hash = {"vectors": [speech_encoded("clean", None), speech_encoded("t03", "b" * 64, partition="validation")]}
+    moved = {"vectors": [speech_encoded("clean", "e" * 64), speech_encoded("t03", "b" * 64, partition="validation")]}
+    assert board.encoder_row_changes(moved, no_base_hash) == {"r33": 0}
+    assert board.encoder_rows_unhashed(moved, no_base_hash) == {"r33": 1}
+    assert board.encoder_rows_unhashed({"vectors": full["vectors"][1:]}, full) == {"r33": 1}
+    summary = {"r33/development": {"vectors": [], "mean": {}}}
+    board.add_encoder_row_changes(summary, moved, no_base_hash)
+    coverage = {"partition": "development", "checks": [{"mode": "r33", "metric": "encoder.rows_unhashed_vectors",
+                                                        "rule": "max", "value": 0}]}
+    assert not board.check_gates(coverage, summary, {})[0]
+    summary = {"r33/development": {"vectors": [], "mean": {}}}
+    board.add_encoder_row_changes(summary, full, full)
+    assert board.check_gates(coverage, summary, {})[0]
+    # A malformed digest (empty, short, not hexadecimal) is no hash: both runs' "" count as unhashed.
+    for bad in ("", "a" * 63, "g" * 64, 0):
+        blank = {"vectors": [speech_encoded("clean", bad), speech_encoded("t03", "b" * 64, partition="validation")]}
+        assert board.encoder_rows_unhashed(blank, blank) == {"r33": 1}, bad
     summary = board.aggregate([
         {"mode": "r33", "name": "dtmf", "partition": "tones", "tone": {"encoder_agreement": 0.98}},
         {"mode": "r33", "name": "alltone", "partition": "tones", "tone": {"encoder_agreement": 0.9}},
@@ -714,6 +985,9 @@ def check_scoring_commands(board):
         assert len(decodes) == 1 and "--soft" in decodes[0], fake.commands
         aligned = [c for c in fake.commands if "--json" in c]
         assert len(aligned) == 1 and aligned[0][aligned[0].index("--lag-samples") + 1] == "-8", aligned
+        # Its decode of DVSI's bits is hashed by its samples, for channel.pcm_changed_vectors.
+        assert result["pcm_sha256"] == board.pcm_sha256(work / "r33_dam_e10_sd_ours.wav"), result
+        assert len(result["pcm_sha256"]) == 64, result
 
         # A tone vector records its lag and the encoder-tone frame shift it chose, and a later run
         # measures at the baseline's.
@@ -723,6 +997,9 @@ def check_scoring_commands(board):
         result = board.score_tone_vector(tools, vectors, "r33", "dtmf", work, True)
         assert result["lags"]["encoder_tone_shift"] == 0 and "vs_dvsi" in result["lags"], result["lags"]
         assert result["tone"]["encoder_agreement"] == 1.0 and "shift" not in result["tone"], result["tone"]
+        # So is a tone vector's (tone.pcm_changed_vectors), outside the tone metrics that are reduced.
+        assert result["pcm_sha256"] == board.pcm_sha256(work / "r33_dtmf_ours.wav"), result
+        assert not any("sha256" in key for key in result["tone"]), result["tone"]
         fake.commands.clear()
         result = board.score_tone_vector(tools, vectors, "r33", "dtmf", work, True, decode_tools=decoder,
                                          lags={"vs_dvsi": 24, "encoder_tone_shift": 2})
@@ -777,7 +1054,7 @@ def check_channel(board):
         return {"mode": "r33", "name": "dam_e10_hd", "partition": "channel", "kind": "hd",
                 "channel": {"mute_agreement": 0.5}, "lags": {"clean_vs_dvsi": 0},
                 "frames": {"loud": loud, "dvsi_muted": dvsi_muted, "muted": [f == muted_frame for f in range(20)],
-                           "lsd": lsd}}
+                           "decoded": 20, "lsd": lsd}}
 
     # Frames 1, 3, 7, 10, 13 and 15 neighbour a muted frame: the candidate's 9 dB there must not count.
     near = (1, 3, 7, 8, 9, 10, 13, 14, 15, 18, 19)
@@ -855,6 +1132,7 @@ def main():
     check_gates(board)
     check_encoder_metrics(board)
     check_tone_aggregation(board)
+    check_decode_changes(board)
     check_encoder_tones(board)
     check_dstar_encoder_tones(board)
     if importlib.util.find_spec("numpy") is None:
