@@ -1,0 +1,24 @@
+#pragma once
+/* Transmit: analog microphone on an ADC1 pin -> 8 kHz -> AMBE encoder -> the link task sends it to the reflector
+ * while the PTT pin is held at GND. Needs a callsign (NOCALL = receive only) and a linked reflector. */
+#include <stdbool.h>
+#include <stdint.h>
+
+bool tx_start(void);
+bool tx_available(void);             /* the firmware has a microphone and PTT pin */
+
+/* Settings (NVS key "tx"). */
+#define TX_MIC_DB_MIN -12
+#define TX_MIC_DB_MAX 30
+int tx_mic_db(void);
+bool tx_set_mic_db(int db);
+void tx_get_message(char out[21]);   /* slow data message sent with our voice ("" = none) */
+bool tx_set_message(const char *msg);
+
+/* Link task side: what to send next. */
+typedef enum { TXI_START, TXI_VOICE, TXI_END } tx_kind_t;
+typedef struct {
+    uint8_t kind;
+    uint8_t ambe[9];
+} tx_item_t;
+bool tx_next(tx_item_t *it);         /* false = nothing waiting */

@@ -1,27 +1,32 @@
-# XLX RADIO：リフレクターを聞き続ける ESP32-S3 ラジオ
+# XLX RADIO：リフレクターを聞き続ける ESP32 / ESP32-S3 ラジオ
 
-電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XRF076 B**、`xrf076.xreflector-jp.org`）に**受信専用**でリンクし、
+電源を入れると Wi-Fi につながり、D-STAR のリフレクターの 1 つのモジュール（既定は **XRF076 B**、`xrf076.xreflector-jp.org`）にリンクし、
 届いた交信をスピーカーで鳴らし続けます。PC も AMBE チップもいりません。
+マイクと PTT ボタンをつなぎ、コールサインを設定すれば、PTT を押している間だけ**送信**もできます（コールサインなし＝NOCALL のときは受信専用）。
 
 ```
  XRF076 (xrf076.xreflector-jp.org) ──DExtra UDP 30001──→ ESP32-S3 ─ link   : refl.c（リンク、3 秒ごとのキープアライブ、30 秒途切れたら再リンク）
                                                      ├ player : 揺れ吸収バッファー（300 ms）→ AMBE 復号（ambe_codec.c, mbelib-neo 2.6.8）→ I2S
                                                      ├ ui     : SSD1306（任意）、ロータリーエンコーダー（任意）
-                                                     └ console: USB シリアルで設定（Wi-Fi・コールサイン・接続先・音量）
-                                        I2S ──→ D/A ＋ アンプ（MAX98357A など）──→ スピーカー
+                                                     ├ tx     : マイク（ADC 24 kHz → 8 kHz）→ AMBE 符号化 → link が送る（PTT を GND に落としている間）
+                                                     └ console: USB シリアルで設定（Wi-Fi・コールサイン・接続先・音量・マイク）
+                                        I2S ──→ D/A ＋ アンプ（MAX98357A / PCM5102A など）──→ スピーカー
 ```
 
-* 送信はしません。リフレクターに送るのはリンク・キープアライブ・リンク解除のパケット（中身はコールサイン）だけです。
+* 送信は PTT を押している間だけです。それ以外にリフレクターに送るのは、リンク・キープアライブ・リンク解除のパケット（中身はコールサイン）だけです。
 * 復号とリフレクターのパケットは [esp32-ambeserver](https://github.com/okatu3/esp32-ambeserver)（v2）と同じコードです
-  （`main/ambe_codec.c`・`refl.c`・`dstar.c`・`wifi_net.c`・`cfg_parse.c` を変えずに写し、mbelib-neo は `components/mbelib_neo`）。
+  （`refl.c`・`dstar.c`・`wifi_net.c`・`cfg_parse.c` を変えずに写し、`main/ambe_codec.c` は符号化と復号を別のタスクから呼べるよう排他を足しただけ。mbelib-neo は `components/mbelib_neo`）。
   このリポジトリだけでビルドできます。
 * 設計の資料（配線図入りの PDF）：[docs/XLX080B_radio_design.pdf](docs/XLX080B_radio_design.pdf)
 
 ## 部品
 | 部品 | メモ |
 |---|---|
-| ESP32-S3 SuperMini（USB-C 1 つ）または ESP32-S3-DevKitC-1 | PSRAM は使いません（どの型でも同じファームウェア） |
-| I2S の D/A ＋ アンプ（MAX98357A など） | BCLK・LRC（WS）・DIN の 3 本でつなぐ基板。ライン出力にするなら PCM5102A |
+| ESP32-S3 SuperMini（USB-C 1 つ）、ESP32-S3-DevKitC-1、または通常の ESP32（DevKit / WROOM-32） | PSRAM は使いません。ESP32 と ESP32-S3 はファームウェアが別（ブラウザー書き込みは自動で選ぶ） |
+| I2S の D/A ＋ アンプ（MAX98357A など） | BCLK・LRC（WS）・DIN の 3 本でつなぐ基板 |
+| または PCM5102A の D/A 基板 | ライン出力（最大 2.1 Vrms）。アンプ付きスピーカーやイヤホンへ |
+| マイク基板 MAX9814（おすすめ）か MAX4466（送信するとき） | 出力が電源の半分を中心に振れるアナログのマイクアンプ |
+| 押しボタン、またはハンドマイクの PTT スイッチ（送信するとき） | 押すと GND につながればよい |
 | スピーカー 4〜8 Ω、2〜3 W | |
 | SSD1306 0.96 インチ I2C OLED（任意） | なくても動く |
 | ロータリーエンコーダー EC11（押しボタン付き、任意） | 回す：音量、押す：ミュート、長押し：モジュールを選ぶ |
@@ -35,20 +40,34 @@ ESP32-S3 には D/A が内蔵されていないので、音は I2S の D/A 基�
 （元の図は [docs/wiring.svg](docs/wiring.svg)）
 
 ### ピンの一覧（既定のピン。`idf.py menuconfig` →「XLX radio」→「Pins」で変えられる）
-| つなぐ先 | ピン | ESP32-S3 |
-|---|---|---|
-| MAX98357A | VIN / GND | 5V / GND |
-| | BCLK | GPIO 5 |
-| | LRC | GPIO 6 |
-| | DIN | GPIO 7 |
-| | SD（任意） | GPIO 13：交信のないとき 3 秒でアンプを止め、「サー」という音を消す。つながなくても動く |
-| | GAIN | つながない（9 dB） |
-| PCM5102A のとき | BCK / LCK / DIN / XSMT | GPIO 5 / 6 / 7 / 13、SCK は GND、VIN 5V |
-| SSD1306 | VCC / GND / SDA / SCL | 3V3 / GND / GPIO 8 / GPIO 9 |
-| EC11 | A / B / 共通 C | GPIO 10 / GPIO 11 / GND（回す向きが逆なら A と B を入れ替える） |
-| | 押しボタン | GPIO 12 と GND |
+| つなぐ先 | ピン | ESP32-S3 | ESP32（通常） |
+|---|---|---|---|
+| MAX98357A | VIN / GND | 5V / GND | 5V / GND |
+| | BCLK | GPIO 5 | GPIO 26 |
+| | LRC | GPIO 6 | GPIO 25 |
+| | DIN | GPIO 7 | GPIO 27 |
+| | SD（任意） | GPIO 13 | GPIO 13 |
+| | GAIN | つながない（9 dB） | つながない |
+| PCM5102A | VIN / GND | 5V（または 3.3V）/ GND | 同じ |
+| | BCK / LCK / DIN | GPIO 5 / 6 / 7 | GPIO 26 / 25 / 27 |
+| | XSMT（ミュート解除） | GPIO 13（または 3.3V） | GPIO 13（または 3.3V） |
+| | SCK | **GND**（BCK から内部で作る） | **GND** |
+| | FMT / FLT / DEMP | GND（I2S・通常フィルター・デエンファシスなし） | 同じ |
+| SSD1306 | VCC / GND / SDA / SCL | 3V3 / GND / GPIO 8 / GPIO 9 | 3V3 / GND / GPIO 21 / GPIO 22 |
+| EC11 | A / B / 共通 C | GPIO 10 / GPIO 11 / GND | GPIO 32 / GPIO 33 / GND |
+| | 押しボタン | GPIO 12 と GND | GPIO 18 と GND |
+| マイク基板（MAX9814 など） | VDD / GND / OUT | 3V3 / GND / **GPIO 1** | 3V3 / GND / **GPIO 36（VP）** |
+| PTT | ボタンの両端 | **GPIO 2** と GND | **GPIO 4** と GND |
 
-ESP32-S3 SuperMini の端子（GPIO 1〜13）だけで足ります。GPIO 0・3・45・46（起動の設定）、19・20（USB）は使っていません。
+* SD / XSMT：交信のないとき 3 秒でアンプ（D/A）を止め、「サー」という音を消します。つながなくても動きます（PCM5102A はそのとき XSMT を 3.3V に）。
+* PCM5102A の紫の基板（GY-PCM5102 など）は、裏のはんだジャンパー H1〜H4 を **L 側**（FLT・DEMP・XSMT・FMT）にしておくと、
+  XSMT 以外は配線しなくて済みます。SCK の端子は必ず GND へ（つなぎ忘れると音が出ないか、ひずみます）。
+* I2S は 48 kHz・32 ビット（BCK = 64 × 48 kHz）。MAX98357A でも PCM5102A でも同じファームウェアで鳴ります。
+* マイクは ADC1 のピンだけ使えます（ADC2 は Wi-Fi と同時に使えない）。MAX9814 は GAIN を VDD につなぐと 40 dB、GND で 50 dB、
+  つながないと 60 dB です（AGC 付きなので、まずは 40 dB で）。レベルは `mic` コマンドで見て合わせます（下の「送信」）。
+* ESP32-S3 SuperMini の端子（GPIO 1〜13）だけで足ります。GPIO 0・3・45・46（起動の設定）、19・20（USB）は使っていません。
+* 通常の ESP32 では、GPIO 6〜11 はフラッシュ用、0・2・5・12・15 は起動の設定に使うので避けています。
+  マイクの ADC が I2S0 を使うため、スピーカーの I2S は I2S1 で出します（設定は要りません）。
 
 ## 2 つの版：SIMPLE と SCAN
 同じソースから 2 つのファームウェアを作ります。違いはスキャン機能があるかどうかだけです。
@@ -74,7 +93,9 @@ Wi-Fi・コールサイン・接続先の設定も、同じページから送れ
 * ページとファームウェアは GitHub Actions（`.github/workflows/web.yml`）が main への push のたびに作り、GitHub Pages に出します。
   最初に 1 回だけ、Settings → Pages → Source を「GitHub Actions」にしてください。
 * ページのもとは `web/page.tmpl.html`、作るのは `tools/make_pages.py`。書き込みの部品は ESP Web Tools 10.1.0（`web/esp-web-tools/`、Apache-2.0）。
-* 手元で試すとき：両方の版をビルドして `web/firmware/xlx_radio_simple.bin`・`xlx_radio_scan.bin`（`esptool.py merge_bin`）を置き、
+* 1 つのページで ESP32-S3 と通常の ESP32 の両方を書き込めます（つないだチップに合うファームウェアを ESP Web Tools が選ぶ）。
+* 手元で試すとき：両方の版をビルドして `web/firmware/xlx_radio_simple.bin`・`xlx_radio_scan.bin`
+  （通常の ESP32 用は `xlx_radio_simple_esp32.bin`・`xlx_radio_scan_esp32.bin`、どれも `esptool.py merge_bin`）を置き、
   `python3 tools/make_pages.py` のあと `web/` を `python3 -m http.server` で開きます（localhost なら https でなくても書き込めます）。
 
 ## ビルドと書き込み
@@ -83,6 +104,10 @@ ESP-IDF 5.1.6 で、このリポジトリのいちばん上のフォルダーか
 idf.py -B build_simple -D SDKCONFIG=build_simple/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.simple" build
 idf.py -B build_scan   -D SDKCONFIG=build_scan/sdkconfig   -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.scan"   build
 idf.py -B build_scan -D SDKCONFIG=build_scan/sdkconfig -p COMx flash monitor      ← 書き込み（SIMPLE なら build_simple）
+```
+通常の ESP32 のときは `-D IDF_TARGET=esp32` を足し、フォルダーも分けます（`sdkconfig.defaults.esp32` が自動で足され、コンソールは UART0）：
+```
+idf.py -B build_simple_esp32 -D IDF_TARGET=esp32 -D SDKCONFIG=build_simple_esp32/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.simple" build
 ```
 版ごとに別のフォルダー（`build_simple` / `build_scan`）にでき、どちらも同時に置いておけます。
 `menuconfig` の「XLX radio」→「Edition」でも選べます。
@@ -136,6 +161,21 @@ scan hang 5                                  ← 交信のあと止まってい�
 そのため、交信の始まりの部分を聞き逃すことがあります（その局が話している途中から聞こえ、相手のコールサインは「?」になることがあります）。
 応答のないチャンネルは 2 秒で飛ばします。リフレクターに 1 秒ごとにリンクと解除を送るので、回るチャンネルは必要なものだけにしてください。
 
+## 送信（マイクと PTT）
+1. 自分のコールサインを入れる：`call JG4VMJ`（`NOCALL` のままだと PTT を押しても送信しません）
+2. `mic` で 10 秒間マイクのレベルが出ます。普通に話して **-20 dBFS 前後**（大きい声でも -6 より下）になるよう、
+   `mic <-12〜30>`（dB）で合わせます。既定は 0 dB。
+3. PTT（S3 は GPIO 2、ESP32 は GPIO 4）を GND に落としている間、リンク中のモジュールへ送信します。離すと終わり。
+4. 送信と一緒に流す 20 文字のメッセージ：`txmsg "XLX RADIO"`（消すときは `txmsg -`）
+
+* 送らないとき：リンクしていない、だれかの交信を受けている（リフレクターの 1 つのモジュールは同時に 1 局だけ）、
+  コールサインがない。画面に「PTT: NO TX」と理由（NO CALLSIGN / NOT LINKED / BUSY）が 3 秒出ます。
+* 送信中は画面に「** TX **」、経過秒、マイクのレベル。`menuconfig` の「Transmit time-out」（既定 180 秒）で自動的に止めます。
+  もう一度送るには PTT をいったん離します。
+* 音声はマイク → ADC（24 kHz）→ 直流カット・低域フィルター → 8 kHz → mbelib-neo の AMBE 符号化（D-STAR 3600x2400）。
+  DExtra はヘッダーを 3 回送ってから音声、DCS は毎パケットにヘッダー。ストリーム ID は送信ごとにランダム。
+* アマチュア無線の免許とリフレクターの決まりに従って使ってください。
+
 ## 画面
 ```
 XRF076 B          ← 接続先（大きい字）
@@ -145,6 +185,7 @@ ID31  12s         ← サフィックスと経過秒
 メッセージ／レベル
 VOL 14      JG4VMJ
 ```
+送信中は 3〜6 行目が「** TX **」、自分のコールサインと経過秒、マイクのレベルになります。
 交信がないときは「LAST 最後に聞いた局 何分前」か IP アドレスを出します。
 
 ## 動きの細かいところ
@@ -152,7 +193,7 @@ VOL 14      JG4VMJ
 * 受信：DExtra はヘッダーで交信の始まりを知る。途中から聞いたとき（ヘッダーがない）は相手を「?」として鳴らす。
   フレームの番号（0〜20）が飛んだら、その数（10 まで）だけ無音のフレームで埋める。1 秒届かなければ交信の終わり。
 * 再生：300 ms（`menuconfig` で 60〜1000 ms）たまってから鳴らし始める。途中で空になったら、またためてから続ける。
-  送り手と ESP32 の時計のずれでたまりすぎたら、1 フレーム飛ばす。I2S は 16 kHz（8 kHz の復号を直線補間）。
+  送り手と ESP32 の時計のずれでたまりすぎたら、1 フレーム飛ばす。I2S は 48 kHz・32 ビット（8 kHz の復号を 3.5 kHz の低域フィルターで 6 倍に補間）。
 * 音量：0〜20（14 が 0 dB、1 段 2 dB）。つまみで変えた音量は、回し終わって 3 秒後に保存。
 
 ## ライセンス

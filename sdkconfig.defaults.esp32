@@ -1,0 +1,5 @@
+# Plain ESP32 (ESP32-D0WD, DevKit / WROOM-32 boards with a CH340 or CP2102 USB-UART). Applied on top of
+# sdkconfig.defaults when building with -D IDF_TARGET=esp32 (see README). The console is UART0 (the USB connector).
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y

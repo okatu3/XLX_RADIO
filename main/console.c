@@ -8,11 +8,13 @@
 #include "cfg_parse.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "player.h"
 #include "sdkconfig.h"
 #include "status.h"
+#include "tx.h"
 #include "wifi_net.h"
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -174,6 +176,32 @@ static void show(void)
     outf("Reflector : %s %c  host %s  %s port %u\n", c.reflector, c.module, c.host,
          c.proto == REFL_DCS ? "DCS" : "DExtra", (unsigned)radio_cfg_port(&c));
     outf("Volume    : %d / %d%s\n", c.volume, VOLUME_MAX, status_muted() ? "  (muted)" : "");
+    if (tx_available()) {
+        char msg[21];
+        tx_get_message(msg);
+        outf("Transmit  : mic GPIO %d, PTT GPIO %d to GND; mic gain %+d dB; message \"%s\"%s\n", CONFIG_XR_MIC_ADC,
+             CONFIG_XR_PTT, tx_mic_db(), msg, radio_cfg_is_nocall(c.callsign) ? "  (off: NOCALL)" : "");
+    } else {
+        out("Transmit  : not in this build (no microphone / PTT pin)\n");
+    }
+}
+
+static void mic_test(void)
+{
+    out("microphone level for 10 s (speak normally; aim for about -20 dBFS, peaks below -6):\n");
+    for (int i = 0; i < 20; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        radio_status_t st;
+        status_get(&st);
+        float db = st.mic_dbfs < -60.0f ? -60.0f : st.mic_dbfs;
+        char bar[41];
+        int n = (int)((db + 60.0f) * 40.0f / 60.0f);
+        for (int k = 0; k < 40; ++k) {
+            bar[k] = k < n ? '#' : '.';
+        }
+        bar[40] = '\0';
+        outf("%6.1f dBFS |%s|\n", (double)st.mic_dbfs, bar);
+    }
 }
 
 static void status(void)
@@ -202,6 +230,11 @@ static void status(void)
     if (st.last_my[0]) {
         outf("Last heard: %s\n", st.last_my);
     }
+    if (st.tx_active) {
+        outf("TRANSMITTING %d s\n", (int)((esp_timer_get_time() - st.tx_start_us) / 1000000));
+    } else if (st.tx_note[0]) {
+        outf("Last PTT  : could not transmit (%s)\n", st.tx_note);
+    }
     outf("Edition   : %s\n", XR_EDITION);
     outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u\n", (unsigned)st.calls,
          (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size());
@@ -217,7 +250,7 @@ static void help(void)
         "  ip <addr> <mask> <gw> [dns]   static address; reboot to apply\n"
         "  wifiscan                      list Wi-Fi networks\n"
         "  call <CALLSIGN>               your callsign for the link\n"
-        "  call NOCALL                   no callsign: listen only (default)\n"
+        "  call NOCALL                   no callsign: listen only (default; PTT does nothing)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
         "                                  refl XRF076 B xrf076.xreflector-jp.org\n"
@@ -237,6 +270,9 @@ static void help(void)
         "  scan dwell <ms>               time on each quiet channel (300..10000, default 1000)\n"
         "  scan hang <s>                 stay after a call ended (0..600, default 5)\n"
 #endif
+        "  mic                           microphone gain and a 10 s level meter\n"
+        "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
         "  beep                          1 kHz test tone for 1 s (check the speaker wiring)\n"
@@ -574,6 +610,34 @@ static void execute(char *line)
         status_set_muted(true);
     } else if (!strcmp(cmd, "unmute")) {
         status_set_muted(false);
+    } else if (!strcmp(cmd, "mic") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+        } else if (argc == 2) {
+            char *end;
+            long v = strtol(argv[1], &end, 10);
+            if (*end || v < TX_MIC_DB_MIN || v > TX_MIC_DB_MAX) {
+                outf("ERR: mic gain %d..%d dB\n", TX_MIC_DB_MIN, TX_MIC_DB_MAX);
+                return;
+            }
+            tx_set_mic_db((int)v) ? outf("mic gain %+ld dB\n", v) : out("ERR: save failed\n");
+        } else {
+            outf("mic gain %+d dB\n", tx_mic_db());
+            mic_test();
+        }
+    } else if (!strcmp(cmd, "txmsg") && argc == 2) {
+        const char *m = strcmp(argv[1], "-") ? argv[1] : "";
+        if (strlen(m) > 20) {
+            out("ERR: at most 20 characters (use \"quotes\" for spaces)\n");
+            return;
+        }
+        for (const char *q = m; *q; ++q) {
+            if (*q < 0x20 || *q > 0x7E) {
+                out("ERR: letters, digits and signs only\n");
+                return;
+            }
+        }
+        tx_set_message(m) ? outf("message \"%s\"\n", m) : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "beep")) {
         player_push_beep();
     } else if (!strcmp(cmd, "reboot")) {
@@ -595,7 +659,7 @@ static void console_task(void *arg)
     (void)arg;
     static char line[160];
     vTaskDelay(pdMS_TO_TICKS(500));
-    out("\n=== XLX radio " XR_EDITION " (D-STAR reflector receiver) ===  type 'help'\n");
+    out("\n=== XLX radio " XR_EDITION " (D-STAR reflector radio) ===  type 'help'\n");
     radio_cfg_t c;
     cfg_get(&c);
     if (!c.net.ssid[0]) {

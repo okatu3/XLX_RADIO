@@ -6,6 +6,7 @@
 #include "dstar.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,6 +15,7 @@
 #include "player.h"
 #include "refl.h"
 #include "status.h"
+#include "tx.h"
 
 static const char *TAG = "link";
 
@@ -125,6 +127,78 @@ static void rx_voice(unsigned seq, const uint8_t frame[DSTAR_FRAME_LEN], int64_t
     }
 }
 
+/* ---------------------------------------------------------------- our transmission (tx.c encodes, we send) */
+static struct {
+    bool active;
+    uint16_t sid;
+    dstar_header_t h;
+    dstar_tx_t sd;
+    uint32_t counter;           /* DCS packet counter */
+} T;
+
+static void tx_send(int sock, const struct sockaddr_in *to, const uint8_t *p, size_t n)
+{
+    if (n) {
+        sendto(sock, p, n, 0, (const struct sockaddr *)to, sizeof(*to));
+    }
+}
+
+static void tx_end_stream(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc)
+{
+    static uint8_t pkt[REFL_MAX_PKT];
+    static const uint8_t none[DSTAR_FRAME_LEN];
+    if (!T.active) {
+        return;
+    }
+    T.active = false;
+    tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, T.sd.seq, true, none, T.counter++,
+                                         T.sd.has_msg ? T.sd.msg : NULL, pkt));
+    ESP_LOGI(TAG, "TX end sent");
+}
+
+/* Sends what the transmit task has encoded. `up`: linked (otherwise the items are dropped). */
+static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc, bool up)
+{
+    static uint8_t pkt[REFL_MAX_PKT];
+    tx_item_t it;
+    while (tx_next(&it)) {
+        if (it.kind == TXI_START) {
+            if (!up) {
+                continue;
+            }
+            T.active = true;
+            do {
+                T.sid = (uint16_t)esp_random();
+            } while (T.sid == 0);
+            refl_make_header(rc, "CQCQCQ", "", &T.h);
+            char msg[21];
+            tx_get_message(msg);
+            dstar_tx_init(&T.sd, msg);
+            T.counter = 0;
+            /* DExtra: the header opens the stream on the reflector; send it more than once against UDP loss */
+            size_t n = refl_tx_header(rc, T.sid, &T.h, pkt);
+            for (int i = 0; i < 3; ++i) {
+                tx_send(sock, to, pkt, n);
+            }
+            ESP_LOGI(TAG, "TX start  MY %s  RPT1 %.8s  RPT2 %.8s", rc->mycall, T.h.rpt1, T.h.rpt2);
+        } else if (it.kind == TXI_VOICE && T.active) {
+            if (!up) {
+                T.active = false;
+                continue;
+            }
+            uint8_t fr[DSTAR_FRAME_LEN];
+            unsigned seq = dstar_tx_frame(&T.sd, it.ambe, fr);
+            tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, seq, false, fr, T.counter++,
+                                                 T.sd.has_msg ? T.sd.msg : NULL, pkt));
+        } else if (it.kind == TXI_END) {
+            if (up) {
+                tx_end_stream(sock, to, rc);
+            }
+            T.active = false;
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- task */
 static void link_task(void *arg)
 {
@@ -192,7 +266,7 @@ static void link_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 20000 };
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 5000 };   /* short: our voice frames are sent from this loop */
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         /* Bind to the protocol port when it is free: some reflectors answer only to the standard source port. */
         struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(port),
@@ -210,6 +284,7 @@ static void link_task(void *arg)
         status_set_link(link);
         int64_t t_try = -1000000, t_ka = 0, t_rx = now_ms(), t_conn = now_ms(), t_up = 0;
         memset(&R, 0, sizeof(R));
+        memset(&T, 0, sizeof(T));
         bool again = false;          /* leave the loop and resolve the host name again */
         bool sent_connect = false;
         bool heard = false;          /* scanning: something was heard on this channel */
@@ -219,7 +294,7 @@ static void link_task(void *arg)
             if (scanning) {
                 /* Stay while a call is heard and for hang_s after it; otherwise move on after dwell_ms (or
                  * after SCAN_NO_ACK_MS when the channel does not answer). */
-                bool hold = R.active || (heard && t - R.ended_at < (int64_t)sc.hang_s * 1000);
+                bool hold = R.active || T.active || (heard && t - R.ended_at < (int64_t)sc.hang_s * 1000);
                 status_set_scan_hold(hold);
                 bool done = link == LINK_UP ? t - t_up > sc.dwell_ms
                                             : t - t_conn > (sc.dwell_ms > SCAN_NO_ACK_MS ? sc.dwell_ms : SCAN_NO_ACK_MS);
@@ -256,6 +331,8 @@ static void link_task(void *arg)
                 again = true;
             }
 
+            tx_pump(sock, &to, &rc, link == LINK_UP);
+
             struct sockaddr_in from;
             socklen_t fl = sizeof(from);
             int n = recvfrom(sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &fl);
@@ -276,7 +353,7 @@ static void link_task(void *arg)
                     link = LINK_REFUSED;
                     status_set_link(link);
                     t_try = t;
-                } else if (link == LINK_UP && (r.kind == RP_HEADER || r.kind == RP_VOICE)) {
+                } else if (link == LINK_UP && !T.active && (r.kind == RP_HEADER || r.kind == RP_VOICE)) {
                     bool late = !R.active && r.sid == R.ended_sid && t - R.ended_at < 2000;
                     if (!late && (!R.active || r.sid != R.sid)) {
                         /* DExtra sends the header first; if we joined in the middle of a call (or the header
@@ -304,6 +381,10 @@ static void link_task(void *arg)
         /* settings changed, Wi-Fi lost or the next scan channel. Unlink even when no ACK came yet: a late
          * ACK would leave the reflector sending us this module while we listen to the next one. */
         rx_finish("");
+        if (link == LINK_UP) {
+            tx_end_stream(sock, &to, &rc);
+        }
+        T.active = false;
         if (sent_connect) {
             size_t n = refl_disconnect(&rc, pkt);
             sendto(sock, pkt, n, 0, (struct sockaddr *)&to, sizeof(to));

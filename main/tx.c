@@ -1,0 +1,343 @@
+#include "tx.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "ambe_codec.h"
+#include "dsp.h"
+#include "driver/gpio.h"
+#include "esp_adc/adc_continuous.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "radio_cfg.h"
+#include "sdkconfig.h"
+#include "status.h"
+
+static const char *TAG = "tx";
+
+#define HAVE_TX     (CONFIG_XR_MIC_ADC >= 0 && CONFIG_XR_PTT >= 0)
+#define ADC_RATE    24000                     /* the plain ESP32 cannot sample slower than 20 kHz */
+#define DECIM       (ADC_RATE / 8000)
+#define FIR_TAPS    72                        /* anti-alias low-pass before taking every third sample */
+#define CHUNK       480                       /* ADC results per read (20 ms) */
+#define TOT_MS      (CONFIG_XR_TX_TIMEOUT_S * 1000)
+
+#if CONFIG_IDF_TARGET_ESP32
+#define ADC_FORMAT  ADC_DIGI_OUTPUT_FORMAT_TYPE1
+#define ADC_CHAN(p) ((p)->type1.channel)
+#define ADC_DATA(p) ((p)->type1.data)
+#else
+#define ADC_FORMAT  ADC_DIGI_OUTPUT_FORMAT_TYPE2
+#define ADC_CHAN(p) ((p)->type2.channel)
+#define ADC_DATA(p) ((p)->type2.data)
+#endif
+
+/* ---------------------------------------------------------------- settings */
+typedef struct {
+    uint8_t version;
+    int8_t mic_db;
+    char msg[21];
+} tx_cfg_t;
+
+static tx_cfg_t s_cfg = { .version = 1, .mic_db = 0 };
+
+static void cfg_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("xlxradio", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    tx_cfg_t t;
+    size_t len = sizeof(t);
+    if (nvs_get_blob(h, "tx", &t, &len) == ESP_OK && len == sizeof(t) && t.version == 1 &&
+        t.mic_db >= TX_MIC_DB_MIN && t.mic_db <= TX_MIC_DB_MAX && memchr(t.msg, 0, sizeof(t.msg))) {
+        s_cfg = t;
+    }
+    nvs_close(h);
+}
+
+static bool cfg_save(void)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("xlxradio", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "tx", &s_cfg, sizeof(s_cfg));
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return e == ESP_OK;
+}
+
+int tx_mic_db(void)
+{
+    return s_cfg.mic_db;
+}
+
+bool tx_set_mic_db(int db)
+{
+    if (db < TX_MIC_DB_MIN || db > TX_MIC_DB_MAX) {
+        return false;
+    }
+    s_cfg.mic_db = (int8_t)db;
+    return cfg_save();
+}
+
+void tx_get_message(char out[21])
+{
+    snprintf(out, 21, "%s", s_cfg.msg);
+}
+
+bool tx_set_message(const char *msg)
+{
+    snprintf(s_cfg.msg, sizeof(s_cfg.msg), "%s", msg ? msg : "");
+    return cfg_save();
+}
+
+bool tx_available(void)
+{
+    return HAVE_TX;
+}
+
+/* ---------------------------------------------------------------- link side */
+static QueueHandle_t s_q;
+
+bool tx_next(tx_item_t *it)
+{
+    return s_q && xQueueReceive(s_q, it, 0) == pdTRUE;
+}
+
+#if HAVE_TX
+static void send_item(tx_kind_t k, const uint8_t *ambe)
+{
+    tx_item_t it = { .kind = (uint8_t)k };
+    if (ambe) {
+        memcpy(it.ambe, ambe, 9);
+    }
+    if (xQueueSend(s_q, &it, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "link queue full, frame dropped");
+    }
+}
+
+/* ---------------------------------------------------------------- PTT */
+static bool ptt_raw(void)
+{
+    return gpio_get_level(CONFIG_XR_PTT) == 0;
+}
+
+/* Why we may not transmit now (NULL = we may). */
+static const char *tx_refusal(void)
+{
+    radio_cfg_t c;
+    radio_status_t st;
+    cfg_get(&c);
+    status_get(&st);
+    if (!c.callsign[0] || radio_cfg_is_nocall(c.callsign)) {
+        return "NO CALLSIGN";
+    }
+    if (st.link != LINK_UP) {
+        return "NOT LINKED";
+    }
+    if (st.rx_active) {
+        return "BUSY";                        /* the reflector module carries one stream at a time */
+    }
+    return NULL;
+}
+
+/* ---------------------------------------------------------------- audio */
+static float s_fir[FIR_TAPS];
+static float s_hist[2 * FIR_TAPS];
+static int s_hpos;
+
+static void tx_task(void *arg)
+{
+    adc_continuous_handle_t adc = (adc_continuous_handle_t)arg;
+    static uint8_t buf[CHUNK * SOC_ADC_DIGI_RESULT_BYTES];
+    static int16_t frame[160];
+    int nframe = 0;
+    int phase = 0;
+    float hp_x = 2048.0f, hp_y = 0.0f;        /* DC blocker state */
+    bool ptt_last = false, ptt = false;       /* debounced: two equal readings 20 ms apart */
+    bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
+    int64_t t_start = 0;
+    unsigned lvl_div = 0;
+    uint32_t samples = 0;
+    int64_t t_rate = esp_timer_get_time();
+    bool rate_logged = false;
+    int64_t enc_us = 0;
+    unsigned enc_n = 0;
+
+    for (;;) {
+        uint32_t got = 0;
+        esp_err_t e = adc_continuous_read(adc, buf, sizeof(buf), &got, 200);
+        if (e != ESP_OK) {
+            if (e != ESP_ERR_TIMEOUT) {
+                ESP_LOGW(TAG, "ADC read: %s", esp_err_to_name(e));
+            }
+            continue;
+        }
+        float gain = 16.0f * powf(10.0f, (float)s_cfg.mic_db / 20.0f);   /* 12-bit ADC -> 16-bit, then gain */
+        for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
+            const adc_digi_output_data_t *p = (const adc_digi_output_data_t *)&buf[i];
+            float x = (float)ADC_DATA(p);
+            /* DC blocker (about 20 Hz): the microphone amplifier sits at half the supply */
+            float y = x - hp_x + 0.995f * hp_y;
+            hp_x = x;
+            hp_y = y;
+            s_hpos = (s_hpos + FIR_TAPS - 1) % FIR_TAPS;
+            s_hist[s_hpos] = s_hist[s_hpos + FIR_TAPS] = y;
+            if (++phase < DECIM) {
+                continue;
+            }
+            phase = 0;
+            const float *hx = &s_hist[s_hpos];
+            float v = 0.0f;
+            for (int t = 0; t < FIR_TAPS; ++t) {
+                v += s_fir[t] * hx[t];
+            }
+            v *= gain;
+            frame[nframe++] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
+            samples++;
+            if (nframe < 160) {
+                continue;
+            }
+            nframe = 0;
+
+            /* ---- one 20 ms frame */
+            double en = 0;
+            for (int k = 0; k < 160; ++k) {
+                en += (double)frame[k] * frame[k];
+            }
+            if (++lvl_div >= 5) {
+                lvl_div = 0;
+                en /= 160.0;
+                status_mic_level(en < 1.0 ? -90.0f : (float)(10.0 * log10(en / (32768.0 * 32768.0))));
+            }
+            if (!rate_logged && esp_timer_get_time() - t_rate > 5000000) {
+                rate_logged = true;
+                ESP_LOGI(TAG, "microphone: %u samples/s after decimation (8000 expected)",
+                         (unsigned)(samples * 1000000ULL / (uint64_t)(esp_timer_get_time() - t_rate)));
+            }
+
+            bool raw = ptt_raw();
+            if (raw == ptt_last) {
+                ptt = raw;
+            }
+            ptt_last = raw;
+            int64_t now = esp_timer_get_time();
+
+            if (!ptt) {
+                latched = false;
+            }
+            if (active) {
+                radio_status_t st;
+                status_get(&st);
+                const char *stop = !ptt ? NULL : st.link != LINK_UP ? "LINK LOST"
+                                   : (now - t_start) / 1000 > TOT_MS ? "TIME OUT" : "";
+                if (stop && !stop[0]) {
+                    int64_t t0 = esp_timer_get_time();
+                    uint8_t ambe[9];
+                    if (ambe_encode_dstar(frame, ambe)) {
+                        send_item(TXI_VOICE, ambe);
+                    }
+                    enc_us += esp_timer_get_time() - t0;
+                    if (++enc_n == 250) {
+                        ESP_LOGI(TAG, "encoder: %u us per 20 ms frame", (unsigned)(enc_us / enc_n));
+                        enc_us = 0;
+                        enc_n = 0;
+                    }
+                } else {
+                    send_item(TXI_END, NULL);
+                    active = false;
+                    status_tx_end();
+                    if (stop) {
+                        latched = true;
+                        status_tx_note(stop);
+                        ESP_LOGW(TAG, "TX stopped: %s", stop);
+                    } else {
+                        ESP_LOGI(TAG, "TX end (%d s)", (int)((now - t_start) / 1000000));
+                    }
+                }
+            } else if (ptt && !latched) {
+                const char *why = tx_refusal();
+                if (why) {
+                    latched = true;
+                    status_tx_note(why);
+                    ESP_LOGW(TAG, "PTT: cannot transmit (%s)", why);
+                } else {
+                    ambe_encoder_reset();
+                    send_item(TXI_START, NULL);
+                    active = true;
+                    t_start = now;
+                    enc_us = 0;
+                    enc_n = 0;
+                    status_tx_start();
+                    ESP_LOGI(TAG, "TX start");
+                }
+            }
+        }
+    }
+}
+#endif
+
+bool tx_start(void)
+{
+    cfg_load();
+#if HAVE_TX
+    s_q = xQueueCreate(32, sizeof(tx_item_t));
+    if (!s_q) {
+        return false;
+    }
+    gpio_config_t g = {
+        .pin_bit_mask = 1ULL << CONFIG_XR_PTT,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&g);
+
+    adc_unit_t unit;
+    adc_channel_t chan;
+    if (adc_continuous_io_to_channel(CONFIG_XR_MIC_ADC, &unit, &chan) != ESP_OK || unit != ADC_UNIT_1) {
+        ESP_LOGE(TAG, "GPIO %d is not an ADC1 pin: no microphone", CONFIG_XR_MIC_ADC);
+        return false;
+    }
+    adc_continuous_handle_t adc = NULL;
+    adc_continuous_handle_cfg_t hc = {
+        .max_store_buf_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES * 8,   /* 160 ms: room while a frame is encoded */
+        .conv_frame_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES,
+    };
+    if (adc_continuous_new_handle(&hc, &adc) != ESP_OK) {
+        return false;
+    }
+    adc_digi_pattern_config_t pat = {
+        .atten = ADC_ATTEN_DB_12,             /* about 0..3.1 V */
+        .channel = (uint8_t)chan,
+        .unit = ADC_UNIT_1,
+        .bit_width = SOC_ADC_DIGI_MAX_BITWIDTH,
+    };
+    adc_continuous_config_t cc = {
+        .pattern_num = 1,
+        .adc_pattern = &pat,
+        .sample_freq_hz = ADC_RATE,
+        .conv_mode = ADC_CONV_SINGLE_UNIT_1,
+        .format = ADC_FORMAT,
+    };
+    if (adc_continuous_config(adc, &cc) != ESP_OK || adc_continuous_start(adc) != ESP_OK) {
+        ESP_LOGE(TAG, "ADC start failed");
+        return false;
+    }
+    dsp_lowpass(s_fir, FIR_TAPS, 3500.0f / (float)ADC_RATE, 1.0f);
+    ESP_LOGI(TAG, "microphone on GPIO %d (ADC1 channel %d), PTT on GPIO %d (to GND = transmit)", CONFIG_XR_MIC_ADC,
+             (int)chan, CONFIG_XR_PTT);
+    /* the AMBE encoder needs a large stack; below the player so the speaker is never starved */
+    return xTaskCreatePinnedToCore(tx_task, "tx", 16384, adc, 9, NULL, 1) == pdPASS;
+#else
+    return true;
+#endif
+}

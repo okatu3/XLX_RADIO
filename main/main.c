@@ -2,9 +2,8 @@
  *
  *   Wi-Fi --UDP--> link task (DExtra / DCS, dstar_pc/refl.c) --frames--> player task (jitter buffer,
  *   mbelib-neo AMBE decoder, I2S D/A) --> speaker;  UI task: SSD1306 + rotary encoder;  console: settings.
- *
- * Receive only: the firmware never sends voice to the reflector (only link, keepalive and unlink packets,
- * which carry the callsign set with  call <CALLSIGN>). */
+ *   Transmit: microphone (ADC) --> tx task (8 kHz, AMBE encoder) --> link task --> reflector, while the PTT pin
+ *   is held at GND. Only with a callsign set ( call <CALLSIGN> ); NOCALL is receive only. */
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,6 +13,7 @@
 #include "player.h"
 #include "radio_cfg.h"
 #include "status.h"
+#include "tx.h"
 #include "ui.h"
 #include "wifi_net.h"
 
@@ -32,6 +32,9 @@ void app_main(void)
 
     if (!player_start()) {
         ESP_LOGE(TAG, "player (I2S / decoder) failed to start");
+    }
+    if (!tx_start()) {
+        ESP_LOGE(TAG, "transmit (microphone / PTT) failed to start: receive only");
     }
     ui_start();
     console_start();
