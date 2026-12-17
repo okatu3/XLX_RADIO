@@ -159,6 +159,12 @@ static void show(void)
     char ip[16], mask[16], gw[16], dns[16];
     outf("Edition   : %s\n", XR_EDITION);
     outf("Wi-Fi     : SSID \"%s\"  password %s\n", c.net.ssid, c.net.pass[0] ? "(set)" : "(none)");
+    wifi2_cfg_t w2;
+    if (wifi2_load(&w2) && w2.ssid[0]) {
+        outf("Wi-Fi 2   : SSID \"%s\"  password %s  (backup, DHCP)\n", w2.ssid, w2.pass[0] ? "(set)" : "(none)");
+    } else {
+        out("Wi-Fi 2   : (none:  wifi2 <SSID> <password>)\n");
+    }
     if (c.net.dhcp) {
         out("IP        : DHCP\n");
     } else {
@@ -246,6 +252,8 @@ static void help(void)
         "  show                          settings\n"
         "  status                        Wi-Fi, link, what is being received\n"
         "  wifi <SSID> [password]        Wi-Fi network (use \"quotes\" for spaces); reboot to apply\n"
+        "  wifi2 <SSID> [password]       backup network (DHCP), used when the first cannot be reached\n"
+        "  wifi2 -                       no backup network; reboot to apply\n"
         "  ip dhcp                       get the address by DHCP (default); reboot to apply\n"
         "  ip <addr> <mask> <gw> [dns]   static address; reboot to apply\n"
         "  wifiscan                      list Wi-Fi networks\n"
@@ -497,6 +505,21 @@ static void execute(char *line)
         snprintf(c.net.ssid, sizeof(c.net.ssid), "%s", argv[1]);
         snprintf(c.net.pass, sizeof(c.net.pass), "%s", pass);
         cfg_set(&c, true) ? out("saved. Type 'reboot' to connect.\n") : out("ERR: save failed\n");
+    } else if (!strcmp(cmd, "wifi2") && (argc == 2 || argc == 3)) {
+        wifi2_cfg_t w;
+        memset(&w, 0, sizeof(w));
+        if (argc == 2 && !strcmp(argv[1], "-")) {
+            wifi2_save(&w) ? out("backup network removed. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
+            return;
+        }
+        const char *pass = argc == 3 ? argv[2] : "";
+        if (!cfg_valid_ssid(argv[1]) || !cfg_valid_pass(pass)) {
+            out("ERR: SSID 1..32 bytes, password empty (open network) or 8..64 characters\n");
+            return;
+        }
+        snprintf(w.ssid, sizeof(w.ssid), "%s", argv[1]);
+        snprintf(w.pass, sizeof(w.pass), "%s", pass);
+        wifi2_save(&w) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "ip") && argc == 2 && !strcmp(argv[1], "dhcp")) {
         c.net.dhcp = true;
         cfg_set(&c, true) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");

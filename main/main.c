@@ -38,6 +38,10 @@ void app_main(void)
     }
     ui_start();
     console_start();
+    static wifi2_cfg_t w2;
+    if (wifi2_load(&w2)) {
+        wifi_net_set_backup(w2.ssid, w2.pass);
+    }
     if (!wifi_net_start(&cfg.net)) {
         ESP_LOGE(TAG, "Wi-Fi failed to start");
     }

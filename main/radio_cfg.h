@@ -72,4 +72,12 @@ bool scan_cfg_load(scan_cfg_t *s);
 bool scan_cfg_save(const scan_cfg_t *s);
 
 /* Copy of the settings the link task uses (filled from the current settings). */
+/* Backup Wi-Fi network (NVS key "wifi2"), used when the main one cannot be reached. ssid "" = none. */
+typedef struct {
+    char ssid[CFG_SSID_MAX + 1];
+    char pass[CFG_PASS_MAX + 1];
+} wifi2_cfg_t;
+bool wifi2_load(wifi2_cfg_t *w);
+bool wifi2_save(const wifi2_cfg_t *w);
+
 void radio_cfg_to_refl(const radio_cfg_t *c, refl_cfg_t *r);

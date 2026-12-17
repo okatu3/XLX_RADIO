@@ -25,6 +25,44 @@ static volatile int  s_last_reason;
 static volatile uint32_t s_retries;
 static volatile bool s_scanning;     /* reconnect paused: the driver refuses to scan while connecting */
 
+/* Two networks: 0 = the main one (static IP or DHCP as set), 1 = the backup (always DHCP). After FAILOVER_TRIES
+ * failed attempts in a row on one, the station switches to the other, and so on back and forth. */
+#define FAILOVER_TRIES 5
+static char s_ssids[2][CFG_SSID_MAX + 1];
+static char s_passes[2][CFG_PASS_MAX + 1];
+static int s_nets = 1;
+static volatile int s_cur;
+static unsigned s_fails;             /* failed attempts on the current network since the last IP */
+static app_config_t s_cfg;
+
+void wifi_net_set_backup(const char *ssid, const char *pass)
+{
+    snprintf(s_ssids[1], sizeof(s_ssids[1]), "%s", ssid ? ssid : "");
+    snprintf(s_passes[1], sizeof(s_passes[1]), "%s", pass ? pass : "");
+}
+
+static void apply_ip_mode(bool dhcp);
+
+/* Station config for network i (the driver must not be connecting). */
+static void select_net(int i)
+{
+    wifi_config_t wc;
+    memset(&wc, 0, sizeof(wc));
+    memcpy(wc.sta.ssid, s_ssids[i], strlen(s_ssids[i]));          /* <= 32, no NUL needed */
+    memcpy(wc.sta.password, s_passes[i], strlen(s_passes[i]));    /* <= 64 */
+    wc.sta.threshold.authmode = s_passes[i][0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    wc.sta.pmf_cfg.capable = true;
+    wc.sta.pmf_cfg.required = false;
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    s_cur = i;
+    s_fails = 0;
+    snprintf(s_ssid, sizeof(s_ssid), "%s", s_ssids[i]);
+    bool dhcp = i == 1 || s_cfg.dhcp;
+    if (dhcp != s_dhcp) {
+        apply_ip_mode(dhcp);
+    }
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -49,7 +87,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_last_reason = d ? d->reason : 0;
             s_retries++;
             if (s_retries <= 3 || (s_retries % 20) == 0) {
-                ESP_LOGW(TAG, "disconnected (reason %d), retrying (#%u)", s_last_reason, (unsigned)s_retries);
+                ESP_LOGW(TAG, "disconnected from \"%s\" (reason %d), retrying (#%u)", s_ssid, s_last_reason,
+                         (unsigned)s_retries);
+            }
+            if (s_nets > 1 && ++s_fails >= FAILOVER_TRIES) {
+                int next = 1 - s_cur;
+                ESP_LOGW(TAG, "\"%s\" not reachable: switching to \"%s\"", s_ssids[s_cur], s_ssids[next]);
+                select_net(next);
             }
             if (s_have_ssid) {
                 esp_wifi_connect();
@@ -63,15 +107,61 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         const ip_event_got_ip_t *e = data;
         s_got_ip = true;
         s_retries = 0;
+        s_fails = 0;
         ESP_LOGI(TAG, "got IP " IPSTR, IP2STR(&e->ip_info.ip));
+    }
+}
+
+static bool apply_static(const app_config_t *cfg)
+{
+    esp_err_t e = esp_netif_dhcpc_stop(s_netif);
+    if (e != ESP_OK && e != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_LOGE(TAG, "dhcpc_stop: %s", esp_err_to_name(e));
+        return false;
+    }
+    esp_netif_ip_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.ip.addr = htonl(cfg->ip);
+    info.netmask.addr = htonl(cfg->mask);
+    info.gw.addr = htonl(cfg->gw);
+    e = esp_netif_set_ip_info(s_netif, &info);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "set_ip_info: %s", esp_err_to_name(e));
+        return false;
+    }
+    if (cfg->dns) {
+        esp_netif_dns_info_t dns;
+        memset(&dns, 0, sizeof(dns));
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        dns.ip.u_addr.ip4.addr = htonl(cfg->dns);
+        esp_netif_set_dns_info(s_netif, ESP_NETIF_DNS_MAIN, &dns);
+    }
+    ESP_LOGI(TAG, "static IP %u.%u.%u.%u", (unsigned)(cfg->ip >> 24), (unsigned)((cfg->ip >> 16) & 255),
+             (unsigned)((cfg->ip >> 8) & 255), (unsigned)(cfg->ip & 255));
+    s_dhcp = false;
+    return true;
+}
+
+/* Switching networks: the backup always takes DHCP, the main one its own setting. */
+static void apply_ip_mode(bool dhcp)
+{
+    if (dhcp) {
+        esp_netif_dhcpc_start(s_netif);
+        s_dhcp = true;
+    } else {
+        apply_static(&s_cfg);
     }
 }
 
 bool wifi_net_start(const app_config_t *cfg)
 {
+    s_cfg = *cfg;
     s_have_ssid = cfg->ssid[0] != '\0';
-    s_dhcp = cfg->dhcp;
+    s_dhcp = true;                          /* the netif starts with its DHCP client running */
     snprintf(s_ssid, sizeof(s_ssid), "%.*s", CFG_SSID_MAX, cfg->ssid);
+    snprintf(s_ssids[0], sizeof(s_ssids[0]), "%.*s", CFG_SSID_MAX, cfg->ssid);
+    snprintf(s_passes[0], sizeof(s_passes[0]), "%.*s", CFG_PASS_MAX, cfg->pass);
+    s_nets = s_have_ssid && s_ssids[1][0] ? 2 : 1;
 
     if (esp_netif_init() != ESP_OK) {
         return false;
@@ -86,31 +176,8 @@ bool wifi_net_start(const app_config_t *cfg)
     }
     esp_netif_set_hostname(s_netif, cfg->hostname);
 
-    if (!cfg->dhcp) {
-        e = esp_netif_dhcpc_stop(s_netif);
-        if (e != ESP_OK && e != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
-            ESP_LOGE(TAG, "dhcpc_stop: %s", esp_err_to_name(e));
-            return false;
-        }
-        esp_netif_ip_info_t info;
-        memset(&info, 0, sizeof(info));
-        info.ip.addr = htonl(cfg->ip);
-        info.netmask.addr = htonl(cfg->mask);
-        info.gw.addr = htonl(cfg->gw);
-        e = esp_netif_set_ip_info(s_netif, &info);
-        if (e != ESP_OK) {
-            ESP_LOGE(TAG, "set_ip_info: %s", esp_err_to_name(e));
-            return false;
-        }
-        if (cfg->dns) {
-            esp_netif_dns_info_t dns;
-            memset(&dns, 0, sizeof(dns));
-            dns.ip.type = ESP_IPADDR_TYPE_V4;
-            dns.ip.u_addr.ip4.addr = htonl(cfg->dns);
-            esp_netif_set_dns_info(s_netif, ESP_NETIF_DNS_MAIN, &dns);
-        }
-        ESP_LOGI(TAG, "static IP %u.%u.%u.%u", (unsigned)(cfg->ip >> 24), (unsigned)((cfg->ip >> 16) & 255),
-                 (unsigned)((cfg->ip >> 8) & 255), (unsigned)(cfg->ip & 255));
+    if (!cfg->dhcp && !apply_static(cfg)) {
+        return false;
     }
 
     wifi_init_config_t wic = WIFI_INIT_CONFIG_DEFAULT();
@@ -124,15 +191,9 @@ bool wifi_net_start(const app_config_t *cfg)
     esp_wifi_set_mode(WIFI_MODE_STA);
 
     if (s_have_ssid) {
-        wifi_config_t wc;
-        memset(&wc, 0, sizeof(wc));
-        memcpy(wc.sta.ssid, cfg->ssid, strlen(cfg->ssid));          /* <= 32, no NUL needed */
-        memcpy(wc.sta.password, cfg->pass, strlen(cfg->pass));      /* <= 64 */
-        wc.sta.threshold.authmode = cfg->pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
-        wc.sta.pmf_cfg.capable = true;
-        wc.sta.pmf_cfg.required = false;
-        if (esp_wifi_set_config(WIFI_IF_STA, &wc) != ESP_OK) {
-            return false;
+        select_net(0);
+        if (s_nets > 1) {
+            ESP_LOGI(TAG, "networks: \"%s\", backup \"%s\"", s_ssids[0], s_ssids[1]);
         }
     }
     if (esp_wifi_start() != ESP_OK) {
@@ -155,7 +216,8 @@ void wifi_net_print_status(net_puts_fn puts)
     } else if (s_got_ip || (s_link && !s_dhcp)) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            snprintf(b, sizeof(b), "Wi-Fi: connected to \"%s\"  ch %u  RSSI %d dBm\n", (const char *)ap.ssid, ap.primary, ap.rssi);
+            snprintf(b, sizeof(b), "Wi-Fi: connected to \"%s\"%s  ch %u  RSSI %d dBm\n", (const char *)ap.ssid,
+                     s_cur ? " (backup)" : "", ap.primary, ap.rssi);
         } else {
             snprintf(b, sizeof(b), "Wi-Fi: connected to \"%s\"\n", s_ssid);
         }
