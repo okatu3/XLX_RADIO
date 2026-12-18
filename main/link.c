@@ -1,5 +1,6 @@
 #include "link.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -347,6 +348,10 @@ static void link_task(void *arg)
                     t_up = t;
                     LOG_QUIET(scanning, "linked to %s %c", rc.reflector,
                                   rc.module);
+                } else if (r.kind == RP_NAK && rc.proto == REFL_DCS && toupper(pkt[8]) != toupper((unsigned char)rc.module)) {
+                    /* xlxd answers a DCS unlink with a NAK for module ' ': the reply to the unlink of the
+                     * channel we just left (same local port), not a refusal of this link */
+                    ESP_LOGD(TAG, "NAK for module '%c' ignored (unlink reply)", pkt[8]);
                 } else if (r.kind == RP_NAK) {
                     ESP_LOGE(TAG, "the reflector refused the link (NAK): callsign not allowed or wrong module");
                     rx_finish("");
