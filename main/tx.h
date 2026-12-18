@@ -23,3 +23,6 @@ typedef struct {
     uint8_t ambe[9];
 } tx_item_t;
 bool tx_next(tx_item_t *it);         /* false = nothing waiting */
+
+/* Called by the player task each 20 ms: runs the AMBE encoder there (it has the big stack). */
+void tx_codec_poll(void);

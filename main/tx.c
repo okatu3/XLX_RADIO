@@ -115,6 +115,16 @@ bool tx_next(tx_item_t *it)
     return s_q && xQueueReceive(s_q, it, 0) == pdTRUE;
 }
 
+/* The AMBE encoder needs about 40 KB of stack (mbe_encodeAmbe2400Parms alone has a 22 KB frame). The plain
+ * ESP32 has no room for a second task that big, so the player task, which already has the big stack for the
+ * decoder, also encodes (receiving and transmitting never happen at once): this task only reads the
+ * microphone and hands 20 ms frames over through s_pcmq; tx_codec_poll() runs in the player task. */
+typedef struct {
+    uint8_t kind;                             /* tx_kind_t */
+    int16_t pcm[160];
+} pcm_item_t;
+static QueueHandle_t s_pcmq;
+
 #if HAVE_TX
 static void send_item(tx_kind_t k, const uint8_t *ambe)
 {
@@ -171,6 +181,18 @@ static bool IRAM_ATTR on_ovf(adc_continuous_handle_t h, const adc_continuous_evt
     return false;
 }
 
+static void to_codec(tx_kind_t k, const int16_t *pcm)
+{
+    static pcm_item_t it;
+    it.kind = (uint8_t)k;
+    if (pcm) {
+        memcpy(it.pcm, pcm, sizeof(it.pcm));
+    }
+    if (xQueueSend(s_pcmq, &it, pdMS_TO_TICKS(k == TXI_VOICE ? 0 : 100)) != pdTRUE) {
+        ESP_LOGW(TAG, "encoder behind, frame dropped");
+    }
+}
+
 static float s_fir[FIR_TAPS];
 static float s_hist[2 * FIR_TAPS];
 static int s_hpos;
@@ -196,8 +218,6 @@ static void tx_task(void *arg)
     bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
     int64_t t_start = 0;
     unsigned lvl_div = 0;
-    int64_t enc_us = 0;
-    unsigned enc_n = 0;
 
     for (;;) {
         uint32_t got = 0;
@@ -287,21 +307,9 @@ static void tx_task(void *arg)
                 const char *stop = !ptt ? NULL : st.link != LINK_UP ? "LINK LOST"
                                    : (now - t_start) / 1000 > TOT_MS ? "TIME OUT" : "";
                 if (stop && !stop[0]) {
-                    int64_t t0 = esp_timer_get_time();
-                    uint8_t ambe[9];
-                    if (ambe_encode_dstar(frame, ambe)) {
-                        send_item(TXI_VOICE, ambe);
-                    }
-                    enc_us += esp_timer_get_time() - t0;
-                    if (++enc_n == 1) {
-                        ESP_LOGI(TAG, "first frame encoded in %u us", (unsigned)enc_us);
-                    } else if (enc_n == 250) {
-                        ESP_LOGI(TAG, "encoder: %u us per 20 ms frame", (unsigned)(enc_us / enc_n));
-                        enc_us = 0;
-                        enc_n = 0;
-                    }
+                    to_codec(TXI_VOICE, frame);
                 } else {
-                    send_item(TXI_END, NULL);
+                    to_codec(TXI_END, NULL);
                     active = false;
                     status_tx_end();
                     if (stop) {
@@ -309,9 +317,8 @@ static void tx_task(void *arg)
                         status_tx_note(stop);
                         ESP_LOGW(TAG, "TX stopped: %s", stop);
                     } else {
-                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u, tx stack left %u)",
-                                 (int)((now - t_start) / 1000000), (unsigned)esp_get_free_heap_size(),
-                                 (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u)", (int)((now - t_start) / 1000000),
+                                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
                     }
                 }
             } else if (ptt && !latched) {
@@ -321,15 +328,12 @@ static void tx_task(void *arg)
                     status_tx_note(why);
                     ESP_LOGW(TAG, "PTT: cannot transmit (%s)", why);
                 } else {
-                    ambe_encoder_reset();
-                    send_item(TXI_START, NULL);
+                    to_codec(TXI_START, NULL);
                     active = true;
                     t_start = now;
-                    enc_us = 0;
-                    enc_n = 0;
                     status_tx_start();
-                    ESP_LOGI(TAG, "TX start (free heap %u, lowest %u, tx stack left %u)", (unsigned)esp_get_free_heap_size(),
-                             (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                    ESP_LOGI(TAG, "TX start (free heap %u, lowest %u)", (unsigned)esp_get_free_heap_size(),
+                             (unsigned)esp_get_minimum_free_heap_size());
                 }
             }
         }
@@ -342,7 +346,8 @@ bool tx_start(void)
     cfg_load();
 #if HAVE_TX
     s_q = xQueueCreate(32, sizeof(tx_item_t));
-    if (!s_q) {
+    s_pcmq = xQueueCreate(4, sizeof(pcm_item_t));
+    if (!s_q || !s_pcmq) {
         return false;
     }
     gpio_config_t g = {
@@ -389,8 +394,44 @@ bool tx_start(void)
     ESP_LOGI(TAG, "microphone on GPIO %d (ADC1 channel %d), PTT on GPIO %d (to GND = transmit)", CONFIG_XR_MIC_ADC,
              (int)chan, CONFIG_XR_PTT);
     /* the AMBE encoder needs a large stack; below the player so the speaker is never starved */
-    return xTaskCreatePinnedToCore(tx_task, "tx", 16384, adc, 9, NULL, 1) == pdPASS;
+    return xTaskCreatePinnedToCore(tx_task, "tx", 6144, adc, 9, NULL, 1) == pdPASS;
 #else
     return true;
+#endif
+}
+
+/* Player task: encode what the microphone task has queued (returns at once when nothing is waiting). */
+void tx_codec_poll(void)
+{
+#if HAVE_TX
+    static pcm_item_t it;
+    static int64_t enc_us;
+    static unsigned enc_n;
+    while (s_pcmq && xQueueReceive(s_pcmq, &it, 0) == pdTRUE) {
+        if (it.kind == TXI_START) {
+            ambe_encoder_reset();
+            enc_us = 0;
+            enc_n = 0;
+            send_item(TXI_START, NULL);
+        } else if (it.kind == TXI_VOICE) {
+            int64_t t0 = esp_timer_get_time();
+            uint8_t ambe[9];
+            if (ambe_encode_dstar(it.pcm, ambe)) {
+                send_item(TXI_VOICE, ambe);
+            }
+            enc_us += esp_timer_get_time() - t0;
+            if (++enc_n == 1) {
+                ESP_LOGI(TAG, "first frame encoded in %u us, player stack left %u", (unsigned)enc_us,
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
+            } else if (enc_n == 250) {
+                ESP_LOGI(TAG, "encoder: %u us per 20 ms frame, player stack left %u", (unsigned)(enc_us / enc_n),
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                enc_us = 0;
+                enc_n = 0;
+            }
+        } else {
+            send_item(TXI_END, NULL);
+        }
+    }
 #endif
 }

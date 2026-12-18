@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "status.h"
+#include "tx.h"
 
 static const char *TAG = "player";
 
@@ -231,6 +232,7 @@ static void player_task(void *arg)
             }
         }
         update_gain();
+        tx_codec_poll();                       /* our own transmission: encode here (see tx.c) */
 
         if (active && buffering && (s_count >= JITTER || ring_has_end())) {
             buffering = false;
@@ -334,6 +336,6 @@ bool player_start(void)
     }
     ESP_LOGI(TAG, "I2S%d %d Hz 32-bit on BCLK %d WS %d DOUT %d, jitter buffer %d ms", (int)SPK_I2S, RATE, CONFIG_XR_I2S_BCLK,
              CONFIG_XR_I2S_WS, CONFIG_XR_I2S_DOUT, JITTER * 20);
-    /* mbelib-neo needs a fair amount of stack for its synthesis */
-    return xTaskCreatePinnedToCore(player_task, "player", 16384, NULL, 10, NULL, 1) == pdPASS;
+    /* mbelib-neo needs a lot of stack: about 16 KB for the decoder, about 40 KB for the encoder (run here too) */
+    return xTaskCreatePinnedToCore(player_task, "player", 48 * 1024, NULL, 10, NULL, 1) == pdPASS;
 }

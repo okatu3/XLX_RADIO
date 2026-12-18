@@ -86,6 +86,7 @@ menu "XLX radio"
 
     config XR_SAMPLE_RATE
         int "I2S sample rate (8000, 16000, 24000, 32000 or 48000)"
+        default 24000 if IDF_TARGET_ESP32
         default 48000
         help
             The decoded 8 kHz audio is upsampled with a low-pass filter to this rate and sent as 32-bit slots,
