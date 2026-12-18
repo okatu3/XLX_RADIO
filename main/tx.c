@@ -346,7 +346,7 @@ bool tx_start(void)
     cfg_load();
 #if HAVE_TX
     s_q = xQueueCreate(32, sizeof(tx_item_t));
-    s_pcmq = xQueueCreate(4, sizeof(pcm_item_t));
+    s_pcmq = xQueueCreate(8, sizeof(pcm_item_t));   /* 160 ms: an encode can take 50 ms when the flash cache misses */
     if (!s_q || !s_pcmq) {
         return false;
     }
