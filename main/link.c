@@ -401,5 +401,5 @@ static void link_task(void *arg)
 
 bool link_start(void)
 {
-    return xTaskCreatePinnedToCore(link_task, "link", 6144, NULL, 8, NULL, 0) == pdPASS;
+    return xTaskCreatePinnedToCore(link_task, "link", 8192, NULL, 8, NULL, 0) == pdPASS;
 }

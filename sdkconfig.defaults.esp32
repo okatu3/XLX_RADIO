@@ -3,3 +3,5 @@
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
+# RAM is short on the plain ESP32 (about 30 KB free while running): fewer preallocated Wi-Fi receive buffers
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6

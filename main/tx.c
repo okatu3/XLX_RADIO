@@ -10,6 +10,7 @@
 #include "esp_adc/adc_continuous.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -292,7 +293,9 @@ static void tx_task(void *arg)
                         send_item(TXI_VOICE, ambe);
                     }
                     enc_us += esp_timer_get_time() - t0;
-                    if (++enc_n == 250) {
+                    if (++enc_n == 1) {
+                        ESP_LOGI(TAG, "first frame encoded in %u us", (unsigned)enc_us);
+                    } else if (enc_n == 250) {
                         ESP_LOGI(TAG, "encoder: %u us per 20 ms frame", (unsigned)(enc_us / enc_n));
                         enc_us = 0;
                         enc_n = 0;
@@ -306,7 +309,9 @@ static void tx_task(void *arg)
                         status_tx_note(stop);
                         ESP_LOGW(TAG, "TX stopped: %s", stop);
                     } else {
-                        ESP_LOGI(TAG, "TX end (%d s)", (int)((now - t_start) / 1000000));
+                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u, tx stack left %u)",
+                                 (int)((now - t_start) / 1000000), (unsigned)esp_get_free_heap_size(),
+                                 (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
                     }
                 }
             } else if (ptt && !latched) {
@@ -323,7 +328,8 @@ static void tx_task(void *arg)
                     enc_us = 0;
                     enc_n = 0;
                     status_tx_start();
-                    ESP_LOGI(TAG, "TX start");
+                    ESP_LOGI(TAG, "TX start (free heap %u, lowest %u, tx stack left %u)", (unsigned)esp_get_free_heap_size(),
+                             (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
                 }
             }
         }
@@ -354,7 +360,7 @@ bool tx_start(void)
     }
     adc_continuous_handle_t adc = NULL;
     adc_continuous_handle_cfg_t hc = {
-        .max_store_buf_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES * 8,   /* 160 ms: room while a frame is encoded */
+        .max_store_buf_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES * 4,   /* about 100 ms: room while a frame is encoded */
         .conv_frame_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES,
     };
     if (adc_continuous_new_handle(&hc, &adc) != ESP_OK) {

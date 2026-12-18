@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 
 #include "console.h"
+#include "crashinfo.h"
 #include "link.h"
 #include "player.h"
 #include "radio_cfg.h"
@@ -21,6 +22,7 @@ static const char *TAG = "main";
 
 void app_main(void)
 {
+    crashinfo_boot();
     static radio_cfg_t cfg;
     if (!radio_cfg_init()) {
         ESP_LOGE(TAG, "NVS init failed");

@@ -1,4 +1,5 @@
 #include "console.h"
+#include "crashinfo.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -246,8 +247,9 @@ static void status(void)
         outf("Last PTT  : could not transmit (%s)\n", st.tx_note);
     }
     outf("Edition   : %s\n", XR_EDITION);
-    outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u\n", (unsigned)st.calls,
-         (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size());
+    outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u (lowest %u)\n", (unsigned)st.calls,
+         (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size(),
+         (unsigned)esp_get_minimum_free_heap_size());
 }
 
 static void help(void)
@@ -288,6 +290,7 @@ static void help(void)
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
         "  beep                          1 kHz test tone for 1 s (check the speaker wiring)\n"
+        "  crash | crash clear           what made the radio restart last time / forget it\n"
         "  reboot\n"
         "  factory                       erase all settings and reboot\n");
 }
@@ -667,6 +670,13 @@ static void execute(char *line)
         tx_set_message(m) ? outf("message \"%s\"\n", m) : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "beep")) {
         player_push_beep();
+    } else if (!strcmp(cmd, "crash")) {
+        if (argc == 2 && !strcasecmp(argv[1], "clear")) {
+            crashinfo_clear();
+            out("crash record erased\n");
+        } else {
+            crashinfo_print(out);
+        }
     } else if (!strcmp(cmd, "reboot")) {
         out("rebooting\n");
         vTaskDelay(pdMS_TO_TICKS(200));
