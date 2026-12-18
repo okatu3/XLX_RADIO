@@ -236,6 +236,10 @@ static void status(void)
     if (st.last_my[0]) {
         outf("Last heard: %s\n", st.last_my);
     }
+    if (tx_available()) {
+        outf("PTT       : %s   mic level %.1f dBFS\n", tx_ptt_pressed() ? "PRESSED (GPIO to GND)" : "released",
+             (double)st.mic_dbfs);
+    }
     if (st.tx_active) {
         outf("TRANSMITTING %d s\n", (int)((esp_timer_get_time() - st.tx_start_us) / 1000000));
     } else if (st.tx_note[0]) {

@@ -8,6 +8,7 @@
 #include "dsp.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_continuous.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -21,9 +22,9 @@
 static const char *TAG = "tx";
 
 #define HAVE_TX     (CONFIG_XR_MIC_ADC >= 0 && CONFIG_XR_PTT >= 0)
-#define ADC_RATE    24000                     /* the plain ESP32 cannot sample slower than 20 kHz */
-#define DECIM       (ADC_RATE / 8000)
-#define FIR_TAPS    72                        /* anti-alias low-pass before taking every third sample */
+#define ADC_RATE    24000                     /* asked for; the plain ESP32 cannot sample slower than 20 kHz */
+#define FIR_TAPS    72                        /* anti-alias low-pass before going down to 8 kHz */
+#define RATE_WIN_US 2000000                   /* the real ADC rate is measured over this, continuously */
 #define CHUNK       480                       /* ADC results per read (20 ms) */
 #define TOT_MS      (CONFIG_XR_TX_TIMEOUT_S * 1000)
 
@@ -151,6 +152,24 @@ static const char *tx_refusal(void)
 }
 
 /* ---------------------------------------------------------------- audio */
+static volatile bool s_ptt_now;           /* debounced PTT state, for the console */
+
+bool tx_ptt_pressed(void)
+{
+    return s_ptt_now;
+}
+
+static volatile uint32_t s_ovf;            /* ADC results lost: the task did not read in time */
+
+static bool IRAM_ATTR on_ovf(adc_continuous_handle_t h, const adc_continuous_evt_data_t *e, void *arg)
+{
+    (void)h;
+    (void)e;
+    (void)arg;
+    s_ovf++;
+    return false;
+}
+
 static float s_fir[FIR_TAPS];
 static float s_hist[2 * FIR_TAPS];
 static int s_hpos;
@@ -161,15 +180,21 @@ static void tx_task(void *arg)
     static uint8_t buf[CHUNK * SOC_ADC_DIGI_RESULT_BYTES];
     static int16_t frame[160];
     int nframe = 0;
-    int phase = 0;
+    /* The ADC does not run at exactly the rate asked for (a plain ESP32 gave 19.7 kHz for 24 kHz), so its real
+     * rate is measured against esp_timer and the filtered signal is resampled to exactly 8000 samples/s by
+     * linear interpolation; otherwise the voice would sound high and fast and the frames would come too slowly. */
+    float fin = ADC_RATE;                     /* measured input rate */
+    float step = fin / 8000.0f;               /* input samples per output sample */
+    float acc = 0.0f;
+    float f_prev = 0.0f;
+    uint32_t nin = 0;
+    int64_t t_win = 0;
+    bool measured = false;
     float hp_x = 2048.0f, hp_y = 0.0f;        /* DC blocker state */
     bool ptt_last = false, ptt = false;       /* debounced: two equal readings 20 ms apart */
     bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
     int64_t t_start = 0;
     unsigned lvl_div = 0;
-    uint32_t samples = 0;
-    int64_t t_rate = esp_timer_get_time();
-    bool rate_logged = false;
     int64_t enc_us = 0;
     unsigned enc_n = 0;
 
@@ -182,6 +207,27 @@ static void tx_task(void *arg)
             }
             continue;
         }
+        int64_t now_us = esp_timer_get_time();
+        if (t_win == 0) {
+            t_win = now_us;                   /* start counting from the first block */
+        } else {
+            nin += got / SOC_ADC_DIGI_RESULT_BYTES;
+            if (now_us - t_win >= RATE_WIN_US) {
+                float m = (float)((double)nin * 1e6 / (double)(now_us - t_win));
+                if (!measured) {
+                    measured = true;
+                    fin = m;
+                    dsp_lowpass(s_fir, FIR_TAPS, 3500.0f / fin, 1.0f);
+                    ESP_LOGI(TAG, "microphone ADC runs at %.0f Hz (asked %d): resampled to 8000 Hz; overflows %u",
+                             (double)fin, ADC_RATE, (unsigned)s_ovf);
+                } else if (m > fin * 0.8f && m < fin * 1.25f) {
+                    fin += (m - fin) * 0.1f;  /* follow slow drift, ignore a stall */
+                }
+                step = fin / 8000.0f;
+                nin = 0;
+                t_win = now_us;
+            }
+        }
         float gain = 16.0f * powf(10.0f, (float)s_cfg.mic_db / 20.0f);   /* 12-bit ADC -> 16-bit, then gain */
         for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
             const adc_digi_output_data_t *p = (const adc_digi_output_data_t *)&buf[i];
@@ -192,18 +238,20 @@ static void tx_task(void *arg)
             hp_y = y;
             s_hpos = (s_hpos + FIR_TAPS - 1) % FIR_TAPS;
             s_hist[s_hpos] = s_hist[s_hpos + FIR_TAPS] = y;
-            if (++phase < DECIM) {
+            const float *hx = &s_hist[s_hpos];
+            float f = 0.0f;
+            for (int t = 0; t < FIR_TAPS; ++t) {
+                f += s_fir[t] * hx[t];
+            }
+            acc += 1.0f;
+            if (acc < step) {
+                f_prev = f;
                 continue;
             }
-            phase = 0;
-            const float *hx = &s_hist[s_hpos];
-            float v = 0.0f;
-            for (int t = 0; t < FIR_TAPS; ++t) {
-                v += s_fir[t] * hx[t];
-            }
-            v *= gain;
+            acc -= step;                      /* the output instant lies acc input samples before this one */
+            float v = (f + (f_prev - f) * acc) * gain;
+            f_prev = f;
             frame[nframe++] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
-            samples++;
             if (nframe < 160) {
                 continue;
             }
@@ -219,15 +267,12 @@ static void tx_task(void *arg)
                 en /= 160.0;
                 status_mic_level(en < 1.0 ? -90.0f : (float)(10.0 * log10(en / (32768.0 * 32768.0))));
             }
-            if (!rate_logged && esp_timer_get_time() - t_rate > 5000000) {
-                rate_logged = true;
-                ESP_LOGI(TAG, "microphone: %u samples/s after decimation (8000 expected)",
-                         (unsigned)(samples * 1000000ULL / (uint64_t)(esp_timer_get_time() - t_rate)));
-            }
 
             bool raw = ptt_raw();
-            if (raw == ptt_last) {
+            if (raw == ptt_last && raw != ptt) {
                 ptt = raw;
+                s_ptt_now = ptt;
+                ESP_LOGI(TAG, "PTT %s", ptt ? "pressed" : "released");
             }
             ptt_last = raw;
             int64_t now = esp_timer_get_time();
@@ -328,6 +373,8 @@ bool tx_start(void)
         .conv_mode = ADC_CONV_SINGLE_UNIT_1,
         .format = ADC_FORMAT,
     };
+    adc_continuous_evt_cbs_t cbs = { .on_pool_ovf = on_ovf };
+    adc_continuous_register_event_callbacks(adc, &cbs, NULL);
     if (adc_continuous_config(adc, &cc) != ESP_OK || adc_continuous_start(adc) != ESP_OK) {
         ESP_LOGE(TAG, "ADC start failed");
         return false;

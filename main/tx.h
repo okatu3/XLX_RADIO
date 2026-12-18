@@ -6,6 +6,7 @@
 
 bool tx_start(void);
 bool tx_available(void);             /* the firmware has a microphone and PTT pin */
+bool tx_ptt_pressed(void);           /* PTT pin held at GND now */
 
 /* Settings (NVS key "tx"). */
 #define TX_MIC_DB_MIN -12
