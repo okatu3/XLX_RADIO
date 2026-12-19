@@ -1,0 +1,9 @@
+# Plain ESP32 (ESP32-D0WD, DevKit / WROOM-32 boards with a CH340 or CP2102 USB-UART). Applied on top of
+# sdkconfig.defaults when building with -D IDF_TARGET=esp32 (see README). The console is UART0 (the USB connector).
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
+# RAM is short on the plain ESP32 (about 30 KB free while running): fewer preallocated Wi-Fi receive buffers
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+# The encoder and decoder run from flash: 80 MHz halves the cost of a cache miss (WROOM-32 modules take it)
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y

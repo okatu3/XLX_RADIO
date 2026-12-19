@@ -12,5 +12,9 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # Network processing on core 0; the player (decoder + I2S) runs on core 1.
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# After a crash the summary (task, PC, backtrace) is kept in flash and shown at the next boot and by 'crash'.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 # PSRAM is not needed (the decoder and a 1.2 s buffer fit in internal RAM), so the same build runs on
 # N8, N8R2, N8R8 and N16R8 boards alike.

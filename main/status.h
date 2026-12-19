@@ -35,6 +35,12 @@ typedef struct {
     bool scanning;                /* scan is on */
     bool scan_hold;               /* scan stopped here: a call is heard (or was, within the hang time) */
     int scan_idx;                 /* 0-based channel number while scanning */
+    bool tx_active;               /* we are transmitting (PTT held) */
+    int64_t tx_start_us;
+    float mic_dbfs;               /* microphone level after the gain (updated also when not transmitting) */
+    char tx_note[22];             /* why PTT did nothing ("NO CALLSIGN", "BUSY", ...), shown for a few seconds */
+    int64_t tx_note_us;
+    uint32_t tx_count;            /* transmissions since boot */
     char addr[16];                /* reflector address the host name resolved to ("" = not yet) */
     uint16_t port;
 } radio_status_t;
@@ -54,6 +60,10 @@ void status_rx_end(void);
 void status_add_lost(uint32_t n);
 void status_add_underrun(void);
 void status_set_muted(bool m);
+void status_tx_start(void);
+void status_tx_end(void);
+void status_mic_level(float dbfs);
+void status_tx_note(const char *note);
 bool status_muted(void);
 
 /* Settings in use. cfg_set() stores a new copy (and saves it to NVS when save is true); the generation number
