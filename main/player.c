@@ -337,6 +337,6 @@ bool player_start(void)
     ESP_LOGI(TAG, "I2S%d %d Hz 32-bit on BCLK %d WS %d DOUT %d, jitter buffer %d ms", (int)SPK_I2S, RATE, CONFIG_XR_I2S_BCLK,
              CONFIG_XR_I2S_WS, CONFIG_XR_I2S_DOUT, JITTER * 20);
     /* mbelib-neo needs a lot of stack: about 31 KB measured on a plain ESP32 while encoding (run here too, see
-     * tx.c) and decoding; 36 KB leaves a margin without starving the heap */
-    return xTaskCreatePinnedToCore(player_task, "player", 36 * 1024, NULL, 10, NULL, 1) == pdPASS;
+     * tx.c) and decoding; 38 KB leaves a margin without starving the heap */
+    return xTaskCreatePinnedToCore(player_task, "player", 38 * 1024, NULL, 10, NULL, 1) == pdPASS;
 }

@@ -214,7 +214,8 @@ static void tx_task(void *arg)
     int64_t t_win = 0;
     bool measured = false;
     float hp_x = 2048.0f, hp_y = 0.0f;        /* DC blocker state */
-    bool ptt_last = false, ptt = false;       /* debounced: two equal readings 20 ms apart */
+    bool ptt = false;                         /* debounced: the pin must stay changed for 3 readings (60 ms) */
+    int ptt_same = 0;
     bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
     int64_t t_start = 0;
     unsigned lvl_div = 0;
@@ -290,12 +291,13 @@ static void tx_task(void *arg)
             }
 
             bool raw = ptt_raw();
-            if (raw == ptt_last && raw != ptt) {
+            ptt_same = raw != ptt ? ptt_same + 1 : 0;
+            if (ptt_same >= 3) {
                 ptt = raw;
+                ptt_same = 0;
                 s_ptt_now = ptt;
                 ESP_LOGI(TAG, "PTT %s", ptt ? "pressed" : "released");
             }
-            ptt_last = raw;
             int64_t now = esp_timer_get_time();
 
             if (!ptt) {

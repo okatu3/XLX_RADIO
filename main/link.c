@@ -129,18 +129,32 @@ static void rx_voice(unsigned seq, const uint8_t frame[DSTAR_FRAME_LEN], int64_t
 }
 
 /* ---------------------------------------------------------------- our transmission (tx.c encodes, we send) */
+/* The encoder hands frames over in bursts (a frame sometimes takes 50 ms to encode, then the next ones come at
+ * once), and a reflector or echo node plays them as they arrive. So they wait here in a small buffer and go
+ * out one every 20 ms, starting PACE_PREFILL frames after the first one. */
+#define PACE_RING     32
+#define PACE_PREFILL  3
+#define FRAME_US      20000
+
 static struct {
     bool active;
+    bool ending;                /* TXI_END came: send what is buffered, then the end packet */
     uint16_t sid;
     dstar_header_t h;
     dstar_tx_t sd;
     uint32_t counter;           /* DCS packet counter */
+    uint8_t ring[PACE_RING][DSTAR_AMBE_LEN];
+    unsigned head, count;
+    bool started;               /* the prefill is done, frames are going out */
+    int64_t next_us;            /* when the next frame is due */
+    uint32_t sent, errors, skipped;
+    int64_t t0;
 } T;
 
 static void tx_send(int sock, const struct sockaddr_in *to, const uint8_t *p, size_t n)
 {
-    if (n) {
-        sendto(sock, p, n, 0, (const struct sockaddr *)to, sizeof(*to));
+    if (n && sendto(sock, p, n, 0, (const struct sockaddr *)to, sizeof(*to)) != (int)n) {
+        T.errors++;
     }
 }
 
@@ -154,10 +168,12 @@ static void tx_end_stream(int sock, const struct sockaddr_in *to, const refl_cfg
     T.active = false;
     tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, T.sd.seq, true, none, T.counter++,
                                          T.sd.has_msg ? T.sd.msg : NULL, pkt));
-    ESP_LOGI(TAG, "TX end sent");
+    ESP_LOGI(TAG, "TX end sent: %u frames in %d ms, %u send errors, %u late frames skipped", (unsigned)T.sent,
+             (int)((esp_timer_get_time() - T.t0) / 1000), (unsigned)T.errors, (unsigned)T.skipped);
 }
 
-/* Sends what the transmit task has encoded. `up`: linked (otherwise the items are dropped). */
+/* Takes what the transmit task has encoded and sends voice frames on a steady 20 ms clock.
+ * `up`: linked (otherwise everything is dropped). */
 static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc, bool up)
 {
     static uint8_t pkt[REFL_MAX_PKT];
@@ -167,7 +183,9 @@ static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc
             if (!up) {
                 continue;
             }
+            memset(&T, 0, sizeof(T));
             T.active = true;
+            T.t0 = esp_timer_get_time();
             do {
                 T.sid = (uint16_t)esp_random();
             } while (T.sid == 0);
@@ -175,28 +193,57 @@ static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc
             char msg[21];
             tx_get_message(msg);
             dstar_tx_init(&T.sd, msg);
-            T.counter = 0;
             /* DExtra: the header opens the stream on the reflector; send it more than once against UDP loss */
             size_t n = refl_tx_header(rc, T.sid, &T.h, pkt);
             for (int i = 0; i < 3; ++i) {
                 tx_send(sock, to, pkt, n);
             }
             ESP_LOGI(TAG, "TX start  MY %s  RPT1 %.8s  RPT2 %.8s", rc->mycall, T.h.rpt1, T.h.rpt2);
-        } else if (it.kind == TXI_VOICE && T.active) {
-            if (!up) {
-                T.active = false;
-                continue;
+        } else if (it.kind == TXI_VOICE && T.active && !T.ending) {
+            if (T.count == PACE_RING) {                 /* far behind: drop the oldest */
+                T.head = (T.head + 1) % PACE_RING;
+                T.count--;
+                T.skipped++;
             }
-            uint8_t fr[DSTAR_FRAME_LEN];
-            unsigned seq = dstar_tx_frame(&T.sd, it.ambe, fr);
-            tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, seq, false, fr, T.counter++,
-                                                 T.sd.has_msg ? T.sd.msg : NULL, pkt));
-        } else if (it.kind == TXI_END) {
-            if (up) {
-                tx_end_stream(sock, to, rc);
-            }
-            T.active = false;
+            memcpy(T.ring[(T.head + T.count) % PACE_RING], it.ambe, DSTAR_AMBE_LEN);
+            T.count++;
+        } else if (it.kind == TXI_END && T.active) {
+            T.ending = true;
         }
+    }
+    if (!T.active) {
+        return;
+    }
+    if (!up) {
+        T.active = false;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (!T.started) {
+        if (T.count < PACE_PREFILL && !T.ending) {
+            return;
+        }
+        T.started = true;
+        T.next_us = now;
+    }
+    while (T.count > 0 && now >= T.next_us) {
+        uint8_t fr[DSTAR_FRAME_LEN];
+        unsigned seq = dstar_tx_frame(&T.sd, T.ring[T.head], fr);
+        T.head = (T.head + 1) % PACE_RING;
+        T.count--;
+        tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, seq, false, fr, T.counter++,
+                                             T.sd.has_msg ? T.sd.msg : NULL, pkt));
+        T.sent++;
+        T.next_us += FRAME_US;
+        if (now - T.next_us > 4 * FRAME_US) {
+            T.next_us = now;                            /* we were held up: do not send a burst to catch up */
+        }
+    }
+    if (T.count == 0 && T.started && now >= T.next_us && !T.ending) {
+        T.next_us = now;                                /* ran dry: the next frame goes out when it comes */
+    }
+    if (T.ending && T.count == 0) {
+        tx_end_stream(sock, to, rc);
     }
 }
 
@@ -267,7 +314,7 @@ static void link_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 5000 };   /* short: our voice frames are sent from this loop */
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 2000 };   /* short: our voice frames are sent from this loop */
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         /* Bind to the protocol port when it is free: some reflectors answer only to the standard source port. */
         struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(port),
