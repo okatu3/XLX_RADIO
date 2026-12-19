@@ -319,8 +319,9 @@ static void tx_task(void *arg)
                         status_tx_note(stop);
                         ESP_LOGW(TAG, "TX stopped: %s", stop);
                     } else {
-                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u)", (int)((now - t_start) / 1000000),
-                                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
+                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u; mic overflows %u)",
+                                 (int)((now - t_start) / 1000000), (unsigned)esp_get_free_heap_size(),
+                                 (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_ovf);
                     }
                 }
             } else if (ptt && !latched) {
@@ -408,20 +409,31 @@ void tx_codec_poll(void)
 #if HAVE_TX
     static pcm_item_t it;
     static int64_t enc_us;
-    static unsigned enc_n;
+    static unsigned enc_n, enc_total, enc_fail;
+    static int64_t enc_max;
     while (s_pcmq && xQueueReceive(s_pcmq, &it, 0) == pdTRUE) {
         if (it.kind == TXI_START) {
             ambe_encoder_reset();
             enc_us = 0;
             enc_n = 0;
+            enc_total = 0;
+            enc_fail = 0;
+            enc_max = 0;
             send_item(TXI_START, NULL);
         } else if (it.kind == TXI_VOICE) {
             int64_t t0 = esp_timer_get_time();
             uint8_t ambe[9];
             if (ambe_encode_dstar(it.pcm, ambe)) {
                 send_item(TXI_VOICE, ambe);
+            } else {
+                enc_fail++;
             }
-            enc_us += esp_timer_get_time() - t0;
+            int64_t dt = esp_timer_get_time() - t0;
+            enc_us += dt;
+            enc_total++;
+            if (dt > enc_max) {
+                enc_max = dt;
+            }
             if (++enc_n == 1) {
                 ESP_LOGI(TAG, "first frame encoded in %u us, player stack left %u", (unsigned)enc_us,
                          (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -432,6 +444,8 @@ void tx_codec_poll(void)
                 enc_n = 0;
             }
         } else {
+            ESP_LOGI(TAG, "encoder: %u frames encoded (%u failed), slowest %u us", enc_total, enc_fail,
+                     (unsigned)enc_max);
             send_item(TXI_END, NULL);
         }
     }

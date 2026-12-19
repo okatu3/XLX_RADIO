@@ -51,3 +51,7 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC MBE_STATIC=1 PRIVATE MBE_BUIL
 # away here leaves the vendor source untouched.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "__thread=")
 target_compile_options(${COMPONENT_LIB} PRIVATE -w)
+# Tone detection (encoder, every frame) in single precision: see mbe_f32.h. Both files share the
+# mbe_tone_fit() interface, so they are built the same way.
+set_source_files_properties("${MBELIB_ROOT}/src/core/mbe_tone_detect.c" "${MBELIB_ROOT}/src/core/mbe_tone_fit.c"
+    PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/mbe_f32.h;-fsingle-precision-constant")
