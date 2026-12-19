@@ -8,9 +8,9 @@ device SDK, foreign or several OSX architectures, a target ISA in the compiler
 command, the C flags or MSVC's CL/_CL_ environment), and the MinGW/Cygwin GCC
 assembler requirement.
 
-Then the source tree is configured, configure-only, with Ninja and Ninja
-Multi-Config, using the parent build's PFFFT sources, and the generated
-compile commands are read:
+Then the source tree is configured with Ninja and Ninja Multi-Config, using
+the parent build's PFFFT sources, and the generated compile commands are read
+(only (l) and (m) build anything):
 
   (a) Ninja Multi-Config, LTO on, host tuning off, with or without
       CMAKE_BUILD_TYPE: Release
@@ -32,7 +32,39 @@ compile commands are read:
       CMake ignores there) keeps the AVX2 dispatch.
   (j) a diagnostic from the native-flag probe declines host tuning and
       keeps the portable AVX2 dispatch available.
+  (k) with CMAKE_C_EXTENSIONS=OFF and an ISO -std=c99 (and, with GCC,
+      -fexcess-precision=standard) in CMAKE_C_FLAGS: the library, a test, a
+      tool and an example still compile as GNU C99 (GCC and Clang) and, with
+      GCC, with -fexcess-precision=fast last; the installed targets carry
+      neither option; a parent project's own targets, declared before or
+      after this one and linking either library, compile with the dialect
+      and excess-precision mode of a control target of the parent's that
+      links nothing (with GCC the parent's CMAKE_C_FLAGS ask for
+      -fexcess-precision=standard, which the control and every consumer
+      must have last); and, with GCC, test_public_thresholds compiles with
+      -fexcess-precision=standard last.
+  (l) with GCC, RelWithDebInfo (-O2) builds the static library with
+      warnings as errors: GCC's -O2 analysis warns where -O0 and -O3 do not.
+      It is skipped, with a note, for a compiler command with flags of its
+      own (an argument in CMAKE_C_COMPILER_ARG1 that begins with '-'),
+      which can turn those warnings off.
+  (m) with GNU-style Clang whose compiler command, given -std=gnu99 and
+      -ffp-eval-method=double, compiles a unit that requires FLT_EVAL_METHOD
+      1, a build with -ffp-eval-method=double in CMAKE_C_FLAGS builds and
+      runs test_output_clip: a bound spelled as an expression of float
+      constants lies one float off the library's limit there. It is skipped,
+      with a note, before it configures, for any other compiler and for a
+      compiler command with flags of its own (an argument in
+      CMAKE_C_COMPILER_ARG1 that begins with '-'); a launcher and its
+      compiler ("ccache clang") are forwarded.
+  (n) off Windows, an argument with a colon added to the compiler command
+      (a definition, -DMBELIB_COLON_PROBE=a:b) reaches the library's compile
+      command as one argument, and from CMake 3.25 one with an escaped
+      semicolon (-DMBELIB_SEMICOLON_PROBE=a\\;b) too.
 
+The parent's compiler command (a launcher or arguments, CMAKE_C_COMPILER_ARG1)
+is forwarded to every nested configure, with any argument a scenario adds after
+it: as CMAKE_C_COMPILER_ARG1 from CMake 3.25, as the configure's CC before.
 The parent's CMAKE_OSX_ARCHITECTURES is forwarded to every nested configure,
 so an x86_64 build on Apple Silicon keeps its target and baseline ISA option.
 
@@ -187,28 +219,53 @@ def check_rules(args):
             check("-muse-unaligned-vector-move" in result["WHY"], f"compose {variables} says why: {result['WHY']!r}")
 
 
-def configure(args, build, generator, *options, source=None):
+def cmake_version(args):
+    if not hasattr(args, "cmake_version"):
+        out = subprocess.run([args.cmake, "--version"], capture_output=True, text=True, check=True, timeout=60,
+                             env=ENV).stdout
+        match = re.search(r"version (\d+)\.(\d+)", out)
+        args.cmake_version = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+    return args.cmake_version
+
+
+def configure(args, build, generator, *options, source=None, compiler_args=()):
+    # CC can be a launcher ("ccache gcc") or carry arguments ("gcc -pipe");
+    # CMake keeps the rest of that command in ARG1. A command with arguments
+    # (the parent's, then compiler_args) reaches the nested configure as
+    # CMAKE_C_COMPILER_ARG1 beside CMAKE_C_COMPILER from CMake 3.25, as
+    # written. CMake 3.20 to 3.22 ignore an ARG1 set that way (3.23 and 3.24
+    # were not tried), so there it goes as the nested configure's CC, as a
+    # user gives it: an argument with an escaped semicolon is then not
+    # forwarded as written. A CMAKE_C_COMPILER list would split it at colons.
+    tail = " ".join(part for part in (args.c_compiler_arg1.strip(), *compiler_args) if part)
+    env = ENV
     command = [
         args.cmake, "-S", source or args.source, "-B", str(build), "-G", generator,
         f"-DCMAKE_MAKE_PROGRAM={args.ninja}",
-        f"-DCMAKE_C_COMPILER={args.c_compiler}",
         f"-DFETCHCONTENT_SOURCE_DIR_MBELIB_PFFFT={args.pffft_source}",
         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
-        "-DMBELIB_BUILD_EXAMPLES=OFF",
     ]
-    # CC can be a launcher ("ccache gcc") or carry arguments ("gcc -pipe");
-    # CMake keeps the rest of that command in ARG1.
-    if args.c_compiler_arg1.strip():
-        command.append(f"-DCMAKE_C_COMPILER_ARG1={args.c_compiler_arg1}")
+    if tail and cmake_version(args) < (3, 25):
+        # The executable is quoted, as CMake's CC parser takes a path with a
+        # space only quoted; the arguments stay as written.
+        env = {**ENV, "CC": f'"{args.c_compiler}" {tail}'}
+    else:
+        command.append(f"-DCMAKE_C_COMPILER={args.c_compiler}")
+        if tail:
+            command.append(f"-DCMAKE_C_COMPILER_ARG1= {tail}")
+    # The examples stay off unless a scenario asks for them (CMake keeps the
+    # first of two -D settings of one variable).
+    if not any(option.startswith("-DMBELIB_BUILD_EXAMPLES=") for option in options):
+        command.append("-DMBELIB_BUILD_EXAMPLES=OFF")
     # The parent's macOS architectures (x86_64 on Apple Silicon) pick the
     # target the baseline ISA option was chosen for.
     if args.osx_architectures:
         command.append(f"-DCMAKE_OSX_ARCHITECTURES={args.osx_architectures.replace(',', ';')}")
     command += options
-    result = subprocess.run(command, capture_output=True, text=True, timeout=600, env=ENV)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     log = result.stdout + result.stderr
     if result.returncode != 0:
-        sys.exit(f"configure failed: {' '.join(command)}\n{log}")
+        sys.exit(f"configure failed: {' '.join(command)} (CC={env.get('CC', '')!r})\n{log}")
     return log
 
 
@@ -271,6 +328,21 @@ def check_dispatch(args, build, log, expect_copies, name, ninja_file=None):
             check("-fno-lto" in tokens, f"{name}: the AVX2 kernel copies compile without LTO")
     else:
         check(not kernels, f"{name}: the AVX2 kernel copies compile empty")
+
+
+def compiler_id(build):
+    for path in (build / "CMakeFiles").glob("*/CMakeCCompiler.cmake"):
+        text = path.read_text(encoding="utf-8")
+        match = re.search(r'set\(CMAKE_C_COMPILER_ID "([^"]*)"\)', text)
+        if match:
+            frontend = re.search(r'set\(CMAKE_C_COMPILER_FRONTEND_VARIANT "([^"]*)"\)', text)
+            return match.group(1), frontend.group(1) if frontend else ""
+    sys.exit(f"no CMAKE_C_COMPILER_ID in {build}")
+
+
+def last_option(tokens, prefix):
+    found = [token for token in tokens if token.startswith(prefix)]
+    return found[-1] if found else None
 
 
 def native_flags_of(log):
@@ -421,9 +493,10 @@ def scenario_release(args, work):
     return flag
 
 
-def scenario_no_native(args, work, flag, name, *options, requested=""):
+def scenario_no_native(args, work, flag, name, *options, requested="", compiler_args=()):
     build = work / re.sub(r"\W+", "-", name)
-    log = configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=OFF", *options)
+    log = configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=OFF", *options,
+                    compiler_args=compiler_args)
     check(native_flags_of(log) is None, f"{name}: configure reports no native flag")
     if flag:
         # The user may request the very option tuning would add (/arch:AVX on
@@ -432,6 +505,32 @@ def scenario_no_native(args, work, flag, name, *options, requested=""):
         count = library_tokens(args, build).count(flag)
         check(count == expected, f"{name}: library compiles with {flag} {count} times, as requested ({expected})")
     return build, log
+
+
+def scenario_compiler_arguments(args, work):
+    """(n) An argument of the compiler command reaches a nested build unchanged."""
+    # A definition, which every GNU-style compiler accepts in CMake's
+    # compile-only compiler check, unlike a linker option under -Werror.
+    if sys.platform == "win32" or args.user_isa.startswith("/"):
+        print("note: no GNU-style compiler command here; (n) skipped")
+        return
+    argument = "-DMBELIB_COLON_PROBE=/opt/mbelib-a:/opt/mbelib-b"
+    build = work / "n-compiler-arguments"
+    configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=OFF",
+              compiler_args=(argument,))
+    tokens = library_tokens(args, build)
+    check(argument in tokens, "(n) a compiler argument with a colon reaches the library's compile command intact")
+    check("/opt/mbelib-b" not in tokens and "-DMBELIB_COLON_PROBE=/opt/mbelib-a" not in tokens,
+          "(n) the argument is not split")
+    if cmake_version(args) < (3, 25):
+        print("note: CMake before 3.25 takes the arguments from CC; (n) escaped-semicolon check skipped")
+        return
+    build = work / "n-semicolon"
+    configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=OFF",
+              compiler_args=("-DMBELIB_SEMICOLON_PROBE=a\\;b",))
+    tokens = library_tokens(args, build)
+    check("-DMBELIB_SEMICOLON_PROBE=a;b" in tokens,
+          "(n) a compiler argument with an escaped semicolon reaches the library's compile command as one argument")
 
 
 def scenario_native_warning(args, work, flag):
@@ -448,6 +547,187 @@ def scenario_native_warning(args, work, flag):
                                    f'-DCMAKE_REQUIRED_FLAGS=-include "{header.as_posix()}"')
     check(f"rejects {flag}" in log, "(j) configure explains why the native flag is rejected")
     check_dispatch(args, build, log, True, "(j) native flag diagnostic")
+
+
+def scenario_dialect_and_excess_precision(args, work):
+    """(k) The project's own C dialect and GCC's excess-precision mode, after any user flag."""
+    build = work / "dialect"
+    options = ("-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=ON", "-DMBELIB_BUILD_TOOLS=ON",
+               "-DMBELIB_BUILD_EXAMPLES=ON", "-DCMAKE_C_EXTENSIONS=OFF")
+    configure(args, build, "Ninja", *options)
+    identity, frontend = compiler_id(build)
+    gnu_style = identity in ("GNU", "Clang", "AppleClang") and frontend != "MSVC"
+    if not gnu_style:
+        print(f"note: {identity} ({frontend or 'no frontend variant'}) has no -std or -fexcess-precision; "
+              "(k) checks only that the installed targets carry no compile option")
+    else:
+        user = "-std=c99 -fexcess-precision=standard" if identity == "GNU" else "-std=c99"
+        configure(args, build, "Ninja", *options, f"-DCMAKE_C_FLAGS={user}")
+        units = (("mbe-shared", "src/core/mbelib.c"), ("mbe-static", "src/core/mbelib.c"),
+                 ("test_api", "tests/test_api.c"), ("gen_golden", "tools/gen_golden.c"),
+                 ("example_print_version", "examples/print_version.c"))
+        for target, source in units:
+            tokens = tokens_of(compile_line(commands(args, build, target), source))
+            check(last_option(tokens, "-std=") == "-std=gnu99", f"(k) {target} compiles {source} as GNU C99")
+            precision = last_option(tokens, "-fexcess-precision=")
+            if identity == "GNU":
+                check(precision == "-fexcess-precision=fast",
+                      f"(k) {target} compiles {source} with -fexcess-precision=fast last")
+            else:
+                # Clang gets none of this project's; only what the compiler
+                # command itself carries (CC="clang ...").
+                caller = last_option(tokens_of(args.c_compiler_arg1), "-fexcess-precision=")
+                check(precision == caller, f"(k) {target} compiles {source} with no -fexcess-precision of its own")
+        if identity == "GNU":
+            # The caller of the public thresholds stays in ISO C's mode.
+            thresholds = tokens_of(compile_line(commands(args, build, "test_public_thresholds"),
+                                                "tests/test_public_thresholds.c"))
+            check(last_option(thresholds, "-fexcess-precision=") == "-fexcess-precision=standard",
+                  "(k) test_public_thresholds compiles with -fexcess-precision=standard last")
+    # Where CMake stages the installed targets' files depends on its version
+    # (CMakeFiles/Export/<hash>/ or CMakeFiles/Export/lib/cmake/mbe-neo/).
+    targets = sorted((build / "CMakeFiles" / "Export").rglob("mbe-neoTargets.cmake"))
+    check(len(targets) == 1, f"(k) the configure writes the installed targets' file ({len(targets)} found)")
+    for path in sorted(targets[0].parent.glob("*.cmake")):
+        text = path.read_text(encoding="utf-8")
+        check("INTERFACE_COMPILE_OPTIONS" not in text and "excess-precision" not in text
+              and "C_EXTENSIONS" not in text, f"(k) {path.name} carries no compile option or dialect")
+    if not gnu_style:
+        return
+    # A parent project that builds this one with add_subdirectory() keeps its
+    # own dialect and excess-precision mode, and gets no option of this
+    # project's, on targets declared before and after it that link either
+    # library: each compiles as a control target of the parent's that links
+    # nothing does (the compiler command may carry its own mode).
+    # With GCC the parent asks for -fexcess-precision=standard in its own
+    # CMAKE_C_FLAGS, and that must stay the last mode of the control and of
+    # every consumer: a mode this project leaked into the parent's flags would
+    # reach the control as well, and agreement alone would not show it.
+    standard = "-fexcess-precision=standard"
+    parent_flags = (f"-DCMAKE_C_FLAGS={standard}",) if identity == "GNU" else ()
+    nested, parents = parent_project(args, work, *parent_flags)
+    control = tokens_of(compile_line(commands(args, nested, "parent_control"), "parent_control.c"))
+    check(last_option(control, "-std=") == "-std=c99", "(k) the parent's control target compiles as ISO C99")
+    if identity == "GNU":
+        check(last_option(control, "-fexcess-precision=") == standard,
+              f"(k) the parent's control target compiles with {standard} last")
+    for name in parents:
+        tokens = tokens_of(compile_line(commands(args, nested, name), f"{name}.c"))
+        for prefix in ("-std=", "-fexcess-precision="):
+            check(last_option(tokens, prefix) == last_option(control, prefix),
+                  f"(k) the parent's {name} has the control target's last {prefix} "
+                  f"({last_option(tokens, prefix)}, {last_option(control, prefix)})")
+        if identity == "GNU":
+            check(last_option(tokens, "-fexcess-precision=") == standard,
+                  f"(k) the parent's {name} compiles with {standard} last")
+    library = tokens_of(compile_line(commands(args, nested, "mbe-shared"), "src/core/mbelib.c"))
+    check(last_option(library, "-std=") == "-std=gnu99", "(k) the library inside the parent compiles as GNU C99")
+    if identity != "GNU":
+        return
+    check(last_option(library, "-fexcess-precision=") == "-fexcess-precision=fast",
+          "(k) the library inside the parent compiles with -fexcess-precision=fast")
+
+
+def parent_project(args, work, *options):
+    """A parent project that adds this one: a control target linking nothing, and
+    targets before and after add_subdirectory() linking either library."""
+    parent = work / "parent"
+    parent.mkdir()
+    lines = ["cmake_minimum_required(VERSION 3.20)", "project(parent LANGUAGES C)", "set(CMAKE_C_STANDARD 99)",
+             "set(CMAKE_C_EXTENSIONS OFF)"]
+    (parent / "parent_control.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    lines.append("add_executable(parent_control parent_control.c)")
+    parents = []
+    for place in ("before", "after"):
+        if place == "after":
+            lines.append(f'add_subdirectory("{Path(args.source).resolve().as_posix()}" mbelib)')
+        for library in ("mbe-static", "mbe-shared"):
+            target = f"parent_{place}_{library.replace('-', '_')}"
+            (parent / f"{target}.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            lines += [f"add_executable({target} {target}.c)", f"target_link_libraries({target} PRIVATE {library})"]
+            parents.append(target)
+    (parent / "CMakeLists.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    nested = work / "parent-build"
+    configure(args, nested, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=OFF", *options,
+              source=str(parent))
+    return nested, parents
+
+
+def scenario_wide_evaluation(args, identity, frontend):
+    """(m) With GNU-style Clang, test_output_clip builds and passes with float arithmetic evaluated in double."""
+    if identity not in ("Clang", "AppleClang") or frontend == "MSVC":
+        print(f"note: {identity} ({frontend or 'no frontend variant'}) is not GNU-style Clang; (m) skipped")
+        return
+    flags = [token for token in tokens_of(args.c_compiler_arg1) if token.startswith("-")]
+    if flags:
+        print(f"note: the compiler command has flags of its own ({' '.join(flags)}); (m) skipped")
+        return
+    # The build runs a program it builds, so it lives in the directory CTest
+    # runs this script in, the build's binary directory, where the project's
+    # test executables run, and not in the system's temporary directory
+    # (which may not allow running programs).
+    with tempfile.TemporaryDirectory(prefix="mbelib-wide-evaluation-", dir=os.getcwd()) as directory:
+        wide_evaluation_build(args, Path(directory))
+
+
+def wide_evaluation_build(args, build):
+    """(m) once the compiler command qualifies: the FLT_EVAL_METHOD unit, then the build and its run."""
+    probe = build / "flt_eval_method_probe.c"
+    probe.write_text("#include <float.h>\n"
+                     "#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD != 1\n"
+                     "#error FLT_EVAL_METHOD is not 1\n"
+                     "#endif\n"
+                     "int mbe_flt_eval_method_probe(void);\n"
+                     "int mbe_flt_eval_method_probe(void) { return 0; }\n", encoding="utf-8")
+    command = [args.c_compiler, *tokens_of(args.c_compiler_arg1), "-std=gnu99", "-ffp-eval-method=double", "-c",
+               str(probe), "-o", str(build / "flt_eval_method_probe.o")]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120, env=ENV)
+    if result.returncode != 0:
+        print(f"note: {' '.join(command)} does not evaluate floats in double; (m) skipped\n"
+              + (result.stdout + result.stderr)[-2000:])
+        return
+    # Host tuning off, so that the build does not depend on the host's ISA.
+    # Warnings are not errors in this build alone. It checks run-time
+    # behaviour, and Clang's -Wabsolute-value under -ffp-eval-method=double
+    # fires on fabsf() of float expressions on main (in the library and in
+    # PFFFT), so warnings as errors stay on in every other build.
+    configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DMBELIB_BUILD_TESTS=ON",
+              "-DMBELIB_ENABLE_NATIVE=OFF", "-DMBELIB_WARNINGS_AS_ERRORS=OFF",
+              "-DCMAKE_C_FLAGS=-ffp-eval-method=double")
+    result = subprocess.run([args.cmake, "--build", str(build), "--target", "test_output_clip"], capture_output=True,
+                            text=True, timeout=600, env=ENV)
+    if result.returncode != 0:
+        print(result.stdout[-4000:] + result.stderr[-4000:])
+    check(result.returncode == 0, "(m) test_output_clip builds with -ffp-eval-method=double")
+    if result.returncode != 0:
+        return
+    program = build / ("test_output_clip.exe" if os.name == "nt" else "test_output_clip")
+    run = subprocess.run([str(program)], capture_output=True, text=True, timeout=600, env=ENV)
+    if run.returncode != 0:
+        print(run.stdout[-4000:] + run.stderr[-4000:])
+    check(run.returncode == 0, "(m) test_output_clip passes with -ffp-eval-method=double")
+
+
+def scenario_relwithdebinfo_build(args, work):
+    """(l) GCC builds the static library in RelWithDebInfo with warnings as errors."""
+    # A compiler command with flags of its own (CC="gcc -Wno-error=...") can
+    # turn off the diagnostics this build exists to keep fatal.
+    flags = [token for token in tokens_of(args.c_compiler_arg1) if token.startswith("-")]
+    if flags:
+        print(f"note: the compiler command has flags of its own ({' '.join(flags)}); (l) skipped")
+        return
+    build = work / "relwithdebinfo"
+    configure(args, build, "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DMBELIB_BUILD_TESTS=OFF",
+              "-DMBELIB_WARNINGS_AS_ERRORS=ON")
+    identity, _ = compiler_id(build)
+    if identity != "GNU":
+        print(f"note: {identity} is not GCC; (l) skipped")
+        return
+    result = subprocess.run([args.cmake, "--build", str(build), "--target", "mbe-static"], capture_output=True,
+                            text=True, timeout=600, env=ENV)
+    if result.returncode != 0:
+        print(result.stdout[-4000:] + result.stderr[-4000:])
+    check(result.returncode == 0, "(l) RelWithDebInfo builds mbe-static with warnings as errors")
 
 
 def main():
@@ -490,8 +770,7 @@ def main():
             scenario_no_native(args, work, flag, "(c) user target ISA", f"-DCMAKE_C_FLAGS={args.user_isa}",
                                requested=args.user_isa)
             scenario_no_native(args, work, flag, "(c) ISA in the compiler command",
-                               f"-DCMAKE_C_COMPILER_ARG1={args.c_compiler_arg1} {args.user_isa}",
-                               requested=args.user_isa)
+                               compiler_args=(args.user_isa,), requested=args.user_isa)
         else:
             print("note: no known baseline target ISA option for this compiler; (c) skipped")
         build, log = scenario_no_native(args, work, flag, "(d) MBELIB_ENABLE_NATIVE=OFF",
@@ -502,6 +781,10 @@ def main():
         scenario_target_change(args, work)
         scenario_family_change(args, work)
         scenario_osx_architectures_elsewhere(args, work)
+        scenario_dialect_and_excess_precision(args, work)
+        scenario_relwithdebinfo_build(args, work)
+        scenario_wide_evaluation(args, *compiler_id(work / "a"))
+        scenario_compiler_arguments(args, work)
     return 0
 
 

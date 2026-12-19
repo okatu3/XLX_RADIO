@@ -467,6 +467,11 @@ def read_pcm(path):
     return np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float64)
 
 
+def pcm_sha256(path):
+    """SHA-256 of the int16 samples of a raw s16le file or a 16-bit mono WAV (its header left out)."""
+    return hashlib.sha256(read_pcm(path).astype("<i2").tobytes()).hexdigest()
+
+
 def load_json(path):
     return json.loads(Path(path).read_text())
 
@@ -772,8 +777,9 @@ def score_tone_vector(tools, vectors, mode, name, work, encoder=False, decode_to
         if "shift" in agreement:
             used["encoder_tone_shift"] = agreement.pop("shift")
         metrics.update(agreement)
+    # The decode's hash stays outside "tone": flatten() averages and reduces every metric there.
     return {"mode": mode, "name": name, "partition": "tones", "tone": metrics, "lags": used,
-            "alignment": {"vs_dvsi": versus["alignment_corr"]}}
+            "alignment": {"vs_dvsi": versus["alignment_corr"]}, "pcm_sha256": pcm_sha256(f"{base}_ours.wav")}
 
 
 # --------------------------------------------------------------------------------------------
@@ -847,6 +853,110 @@ def frame_lsd(decoded, reference, lag, gain):
     return [total / n if n else None for total, n in zip(sums, counts)]
 
 
+def frames_with_spectrum(samples):
+    """Per frame of a signal of `samples` samples, whether frame_lsd() centres a spectrum in it at lag 0: its
+    256-sample windows start every 80 samples, so the last frame of a recording of a whole number of frames holds
+    none (one that ends inside a further frame can give its last whole frame a window)."""
+    count = samples // FRAME
+    held = [False] * count
+    for position in range(0, samples - 255, 80):
+        frame = (position + 128) // FRAME
+        if frame < count:
+            held[frame] = True
+    return held
+
+
+# What clean_distance_metrics() reports for a channel-error vector, as channel.<hd|sd>.<key> in the gates.
+CLEAN_DISTANCE_KEYS = ("own_clean_lsd_db", "dvsi_clean_lsd_db", "own_over_3db", "own_over_6db", "dvsi_over_3db",
+                       "dvsi_over_6db", "clean_lsd_coverage")
+
+
+def clean_distance_metrics(dvsi_clean, dvsi_errored, ours_clean, ours_errored):
+    """How far the channel errors move each decoder from its own decode of the clean bits.
+
+    Two per-frame distances by frame_lsd() at lag 0 and unit gain: our decode of the errored bits from our decode
+    of the clean bits (own_), and DVSI's decode of the errored bits from DVSI's decode of the clean bits (dvsi_).
+    Neither takes the other decoder's errored output as its reference, which a decoder that handles errors badly
+    would make a poor one. Both are taken over DVSI's clean recording and no further: our clean decode is cut to
+    its length, and frame_lsd()'s windows never reach past their reference, so the two distances have the same
+    windows and each spectral floor comes from a whole clean decode. The frames are the loud frames of that
+    recording that hold a spectrum's centre (frames_with_spectrum()); muted frames are among them. Per prefix:
+    the mean over those frames (`_clean_lsd_db`) and the share of them strictly over 3 dB and over 6 dB
+    (`_over_3db`, `_over_6db`, from 0 to 1).
+
+    A vector is measured in full or not at all. `clean_lsd_coverage` is 1 when it is, and 0, with the six others
+    None, when one of the other three signals stops short of DVSI's clean recording or a loud frame has no finite
+    value in one of the distances: a decode cut short is never scored on the frames it kept. All seven are None
+    when the recording has no loud frame with a spectrum.
+    """
+    import numpy as np
+
+    clean = np.asarray(dvsi_clean, dtype=np.float64)
+    span = len(clean)
+    centred = frames_with_spectrum(span)
+    frames = [f for f in range(span // FRAME)
+              if centred[f] and float(np.sum(clean[f * FRAME:(f + 1) * FRAME] ** 2)) >= LOUD_FRAME_ENERGY]
+    metrics = dict.fromkeys(CLEAN_DISTANCE_KEYS)
+    if not frames:
+        return metrics
+    metrics["clean_lsd_coverage"] = 0.0
+    if min(len(dvsi_errored), len(ours_clean), len(ours_errored)) < span:
+        return metrics
+    measured = {}
+    for prefix, errored, reference in (("own", ours_errored, ours_clean[:span]), ("dvsi", dvsi_errored, clean)):
+        values = frame_lsd(errored, reference, 0, 1.0)
+        distances = [values[f] for f in frames]
+        if any(d is None or not math.isfinite(d) for d in distances):
+            return metrics
+        measured[prefix] = distances
+    for prefix, distances in measured.items():
+        metrics[f"{prefix}_clean_lsd_db"] = sum(distances) / len(distances)
+        for threshold in (3, 6):
+            metrics[f"{prefix}_over_{threshold}db"] = sum(1 for d in distances if d > threshold) / len(distances)
+    metrics["clean_lsd_coverage"] = 1.0
+    return metrics
+
+
+def finite_pair(value, previous):
+    """Whether two measurements and their difference are finite numbers."""
+    try:
+        return all(math.isfinite(float(x)) for x in (value, previous, value - previous))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def valid_digest(value):
+    """Whether `value` is a SHA-256 digest as the scoreboard records one: 64 hexadecimal characters."""
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
+def channel_decisions(result):
+    """A channel vector's per-frame mute decisions, or None where they are not measured: `frames` a dict, `muted` a
+    list of booleans (a null is no decision), and as many as the run decoded (`frames.decoded`, a whole number), so
+    that a list short by the same amount in two runs is no comparison of the whole vector."""
+    frames = result.get("frames")
+    if not isinstance(frames, dict):
+        return None
+    muted, decoded = frames.get("muted"), frames.get("decoded")
+    if not isinstance(muted, list) or not all(isinstance(value, bool) for value in muted):
+        return None
+    if isinstance(decoded, bool) or not isinstance(decoded, int) or len(muted) != decoded:
+        return None
+    return muted
+
+
+def channel_frames_measured(result):
+    """Whether a channel vector's frame records can be read: its mute decisions (channel_decisions()), the reference
+    frames' lists (loud and dvsi_muted, of one length) and the per-frame distances (a list, which may end early: the
+    frames it does not reach count as unmeasured, channel_lsd())."""
+    if channel_decisions(result) is None:
+        return False
+    frames = result["frames"]
+    loud, dvsi_muted, lsd = (frames.get(key) for key in ("loud", "dvsi_muted", "lsd"))
+    return isinstance(loud, list) and isinstance(dvsi_muted, list) and isinstance(lsd, list) and len(loud) == len(
+        dvsi_muted)
+
+
 def covered_unmuted(muted, lag, count):
     """Per reference frame g, whether all our samples under it (from 160 g + lag) come from frames we did
     not mute."""
@@ -863,6 +973,10 @@ def channel_lsd(*runs):
     next to them (a frame's spectra reach into its neighbours): neither a loud frame DVSI mutes nor one
     under a frame a run muted. Coverage is their share of all the loud frames DVSI leaves unmuted, so
     frames a run did not measure count as lost; LSD is None without any such frame."""
+    if not all(channel_frames_measured(run) for run in runs):
+        # Missing or incomplete records (a null decision, fewer decisions than frames decoded, no frames at all)
+        # are no unmuted frames: the vector is unmeasured.
+        return [None] * len(runs), None
     frames = runs[0]["frames"]
     count = len(frames["loud"])
     eligible = [frames["loud"][g] and not frames["dvsi_muted"][g] for g in range(count)]
@@ -883,25 +997,33 @@ def channel_lsd(*runs):
     return [sum(run["frames"]["lsd"][g] for g in chosen) / len(chosen) for run in runs], coverage
 
 
+def channel_clean_decode(work, mode):
+    """Where channel_reference() leaves our decode of dam's clean bits."""
+    return Path(f"{work / f'{mode}_channel_dam'}_ours.wav")
+
+
 @functools.lru_cache(maxsize=None)
 def channel_reference(tools, vectors, mode, work, lag):
     """(lag, gain, alignment correlation) aligning and level-matching our decodes of dam's bits with
-    DVSI's, from the clean bits; `lag` fixes the lag when not None."""
+    DVSI's, from the clean bits; `lag` fixes the lag when not None. Our decode of the clean bits stays in
+    channel_clean_decode()."""
     codec = MODES[mode]
     base = work / f"{mode}_channel_dam"
     dvsi_pcm = Path(f"{base}_dvsi.raw")
     shutil.copyfile(vectors / mode / "dam.pcm", dvsi_pcm)
     run([tools / "mbe_quality_reframe", "--codec", codec, "--from-dvsi", vectors / mode / "dam.bit",
          "--out", f"{base}.frames"])
-    run([tools / "mbe_quality_eval", "--codec", codec, "--frames", f"{base}.frames", "--out", f"{base}_ours.wav"])
-    run([tools / "mbe_quality_eval", "--decoded", f"{base}_ours.wav", "--ref", dvsi_pcm,
+    run([tools / "mbe_quality_eval", "--codec", codec, "--frames", f"{base}.frames", "--out",
+         channel_clean_decode(work, mode)])
+    run([tools / "mbe_quality_eval", "--decoded", channel_clean_decode(work, mode), "--ref", dvsi_pcm,
          "--json", f"{base}_vs_dvsi.json"] + lag_option({"clean": lag}, "clean"))
     versus = aligned(load_json(f"{base}_vs_dvsi.json"), f"{base.name}_vs_dvsi")
     return versus["lag_samples"], 10.0 ** (-versus["level_offset_db"] / 20.0), versus["alignment_corr"]
 
 
 def score_channel_vector(tools, vectors, mode, name, work, lags=None):
-    """Our decode of one of dam's channel-error vectors against DVSI's decode of the same bits."""
+    """Our decode of one of dam's channel-error vectors against DVSI's decode of the same bits, and each of the
+    two against its own decoder's decode of the clean bits (clean_distance_metrics())."""
     codec = MODES[mode]
     kind = name.rsplit("_", 1)[1]
     lag, gain, corr = channel_reference(tools, vectors, mode, work, (lags or {}).get("clean_vs_dvsi"))
@@ -911,16 +1033,20 @@ def score_channel_vector(tools, vectors, mode, name, work, lags=None):
     run([tools / "mbe_quality_eval", "--codec", codec, "--frames", f"{base}.frames", "--out", f"{base}_ours.wav",
          "--params", f"{base}_ours.jsonl"] + (["--soft"] if kind == "sd" else []))
     records = load_records(f"{base}_ours.jsonl")
-    dvsi_errored = read_pcm(vectors / mode / f"{name}.pcm")
-    loud, dvsi_muted = channel_frames(read_pcm(vectors / mode / "dam.pcm"), dvsi_errored)
+    dvsi_clean, dvsi_errored = read_pcm(vectors / mode / "dam.pcm"), read_pcm(vectors / mode / f"{name}.pcm")
+    ours_errored = read_pcm(f"{base}_ours.wav")
+    loud, dvsi_muted = channel_frames(dvsi_clean, dvsi_errored)
     muted = [bool(record["flags"] & MUTE_FLAG) for record in records]
     metrics = mute_metrics(loud, dvsi_muted, muted)
     metrics["repeat_rate"] = sum(1 for r in records if r["flags"] & REPEAT_FLAG) / len(records) if records else None
     metrics["errors_per_frame"] = mean([record["errors"] for record in records])
+    metrics.update(clean_distance_metrics(dvsi_clean, dvsi_errored, read_pcm(channel_clean_decode(work, mode)),
+                                          ours_errored))
     return {"mode": mode, "name": name, "partition": "channel", "kind": kind, "channel": metrics,
             "lags": {"clean_vs_dvsi": lag}, "alignment": {"clean_vs_dvsi": corr},
-            "frames": {"loud": loud, "dvsi_muted": dvsi_muted, "muted": muted,
-                       "lsd": frame_lsd(read_pcm(f"{base}_ours.wav"), dvsi_errored, lag, gain)}}
+            "pcm_sha256": pcm_sha256(f"{base}_ours.wav"),
+            "frames": {"loud": loud, "dvsi_muted": dvsi_muted, "muted": muted, "decoded": len(records),
+                       "lsd": frame_lsd(ours_errored, dvsi_errored, lag, gain)}}
 
 
 # --------------------------------------------------------------------------------------------
@@ -1053,11 +1179,33 @@ def encoder_row_changes(candidate, baseline):
     return counts
 
 
+def encoder_rows_unhashed(candidate, baseline):
+    """Per mode, the speech vectors (development, validation, final) of either run whose encoder-row hash
+    is missing on either side: a vector one run did not encode, or encoded without a hash.
+
+    encoder_row_changes() skips a vector whose baseline has no hash, so its count of 0 alone does not
+    say that every expected encoding was compared; a gate that also holds this count to 0 does. Tone
+    encodings record no row hash and are not expected here.
+    """
+    def hashes(report):
+        return {(r["mode"], r["name"]): (r.get("encoder") or {}).get("rows_sha256") for r in report["vectors"]
+                if "ours" in r and r.get("partition") in SPEECH_PARTITIONS}
+    before, after = hashes(baseline), hashes(candidate)
+    counts = {}
+    for mode, name in set(before) | set(after):
+        missing = not valid_digest(before.get((mode, name))) or not valid_digest(after.get((mode, name)))
+        counts[mode] = counts.get(mode, 0) + missing
+    return counts
+
+
 def add_encoder_row_changes(summary, candidate, baseline):
-    """Expose encoder_row_changes() as encoder.rows_changed_vectors in every speech group of each mode."""
-    for mode, count in encoder_row_changes(candidate, baseline).items():
-        for group in [key for key in summary if key.startswith(f"{mode}/") and not key.endswith("/tones")]:
-            summary[group]["mean"]["encoder.rows_changed_vectors"] = count
+    """Expose encoder_row_changes() as encoder.rows_changed_vectors, and encoder_rows_unhashed() as
+    encoder.rows_unhashed_vectors, in every speech group of each mode."""
+    for metric, counts in (("encoder.rows_changed_vectors", encoder_row_changes(candidate, baseline)),
+                           ("encoder.rows_unhashed_vectors", encoder_rows_unhashed(candidate, baseline))):
+        for mode, count in counts.items():
+            for group in [key for key in summary if key.startswith(f"{mode}/") and not key.endswith("/tones")]:
+                summary[group]["mean"][metric] = count
 
 
 def add_pcm_changes(summary, candidate, baseline):
@@ -1066,6 +1214,86 @@ def add_pcm_changes(summary, candidate, baseline):
         groups = [key for key in summary if key.startswith(f"{mode}/")] or [f"{mode}/tones"]
         for group in set(groups) | {f"{mode}/tones"}:
             summary.setdefault(group, {"vectors": [], "mean": {}})["mean"]["speech.pcm_changed_vectors"] = count
+
+
+def decode_hash_comparison(candidate, baseline, partition):
+    """Per mode, the baseline's vectors of `partition` ("tones" or "channel") split by their decode's hash:
+    (names whose hash differs in the candidate, names with no hash on one side or missing from the
+    candidate), each sorted."""
+    after = {(r["mode"], r["name"]): r.get("pcm_sha256") for r in candidate["vectors"]
+             if r.get("partition") == partition}
+    split = {}
+    for result in baseline["vectors"]:
+        if result.get("partition") != partition:
+            continue
+        before, now = result.get("pcm_sha256"), after.get((result["mode"], result["name"]))
+        differing, unhashed = split.setdefault(result["mode"], ([], []))
+        if not valid_digest(before) or not valid_digest(now):
+            unhashed.append(result["name"])
+        elif before != now:
+            differing.append(result["name"])
+    return {mode: (sorted(differing), sorted(unhashed)) for mode, (differing, unhashed) in split.items()}
+
+
+def decode_changed_names(candidate, baseline, partition):
+    """Per mode, the names of the baseline's vectors of `partition` whose two hashes differ, sorted: a
+    measured change only (a missing hash is no evidence that a decode changed)."""
+    return {mode: pair[0] for mode, pair in decode_hash_comparison(candidate, baseline, partition).items()}
+
+
+def decode_changes(candidate, baseline, partition):
+    """Per mode, the baseline's vectors of `partition` whose decode of DVSI's bits differs in the candidate.
+
+    As in pcm_changes(), a vector missing from the candidate, or without a hash on either side, counts as
+    changed, so a baseline scored by a tool that recorded none cannot pass an identity gate.
+    """
+    return {mode: len(differing) + len(unhashed)
+            for mode, (differing, unhashed) in decode_hash_comparison(candidate, baseline, partition).items()}
+
+
+def add_decode_changes(summary, candidate, baseline):
+    """Expose decode_changes() as tone.pcm_changed_vectors in each mode's tones group and as
+    channel.pcm_changed_vectors in its channel group (after aggregate(), so no mean or worst-vector
+    reduction sees them), and the changed vectors' names under the group's "changed" entry, which the
+    changed_names rule reads."""
+    for partition, metric in (("tones", "tone.pcm_changed_vectors"), ("channel", "channel.pcm_changed_vectors")):
+        for mode, (differing, unhashed) in decode_hash_comparison(candidate, baseline, partition).items():
+            entry = summary.setdefault(f"{mode}/{partition}", {"vectors": [], "mean": {}})
+            entry["mean"][metric] = len(differing) + len(unhashed)
+            entry.setdefault("changed", {})[metric] = differing
+            entry.setdefault("unhashed", {})[metric] = unhashed
+
+
+def mute_comparison(candidate, baseline):
+    """Per mode, the baseline's channel vectors split by their per-frame mute decisions (`frames.muted`, length
+    included) against the candidate's: (names whose decisions differ, names with no decisions on one side or missing
+    from the candidate), each sorted. mute_agreement is a share of the loud frames that agree with DVSI's; this
+    compares every frame's decision with the baseline's."""
+    decisions = channel_decisions
+    after = {(r["mode"], r["name"]): decisions(r) for r in candidate["vectors"] if r.get("partition") == "channel"}
+    split = {}
+    for result in baseline["vectors"]:
+        if result.get("partition") != "channel":
+            continue
+        before, now = decisions(result), after.get((result["mode"], result["name"]))
+        differing, missing = split.setdefault(result["mode"], ([], []))
+        if before is None or now is None:
+            missing.append(result["name"])
+        elif before != now:
+            differing.append(result["name"])
+    return {mode: (sorted(differing), sorted(missing)) for mode, (differing, missing) in split.items()}
+
+
+def add_mute_changes(summary, candidate, baseline):
+    """Expose mute_comparison() as channel.mute_changed_vectors in each mode's channel group, with the names under
+    the group's "changed" and "unhashed" entries, which the changed_names rule reads (a vector without decisions on
+    one side is no measured change, and fails that rule)."""
+    metric = "channel.mute_changed_vectors"
+    for mode, (differing, missing) in mute_comparison(candidate, baseline).items():
+        entry = summary.setdefault(f"{mode}/channel", {"vectors": [], "mean": {}})
+        entry["mean"][metric] = len(differing) + len(missing)
+        entry.setdefault("changed", {})[metric] = differing
+        entry.setdefault("unhashed", {})[metric] = missing
 
 
 def bootstrap_interval(groups, replicates=2000, seed=0x5EED):
@@ -1121,6 +1349,10 @@ def compare(candidate, baseline):
         for key in sorted(set(after) | set(before)):
             value, previous = after.get(key), before.get(key)
             if value is not None and previous is not None:
+                if not finite_pair(value, previous):
+                    # A non-finite measurement or delta is no paired measurement.
+                    unpaired.setdefault(name, {}).setdefault(key, []).append(result["name"])
+                    continue
                 group.setdefault(key, []).append((result["name"], value - previous))
             elif value is not None or previous is not None:
                 # Measured in one run only (an alignment failure, a vector missing from the baseline).
@@ -1148,6 +1380,7 @@ def compare(candidate, baseline):
                                    "worst": max(items, key=lambda item: abs(item[1])) if items else None,
                                    "min": min(deltas) if deltas else None, "max": max(deltas) if deltas else None,
                                    "n": len(items), "groups": len(recordings), "vectors": scored.get(group, 0),
+                                   "paired": sorted(name for name, _ in items),
                                    "unpaired": unpaired.get(group, {}).get(key, [])}
             shares = coverage.get(group, {}).get(key)
             if shares is not None:
@@ -1207,8 +1440,17 @@ def check_gates(gates, candidate_summary, comparison):
         for mode in modes:
             group = f"{mode}/{gates['partition']}"
             metric = check["metric"]
-            ok, detail = evaluate_check(check, metric, candidate_summary.get(group, {}).get("mean", {}),
-                                        comparison.get(group, {}))
+            if check["rule"] == "changed_names":
+                # The vectors whose two hashes differ, by name: exactly the declared ones, and every vector
+                # of the group hashed in both runs (a missing hash is no measured change).
+                entry = candidate_summary.get(group, {})
+                changed = entry.get("changed", {}).get(metric)
+                unhashed = entry.get("unhashed", {}).get(metric)
+                ok = changed is not None and unhashed == [] and sorted(changed) == sorted(check["value"])
+                detail = f"changed={changed} unhashed={unhashed} declared={sorted(check['value'])}"
+            else:
+                ok, detail = evaluate_check(check, metric, candidate_summary.get(group, {}).get("mean", {}),
+                                            comparison.get(group, {}))
             passed &= ok
             lines.append(f"{'PASS' if ok else 'FAIL'} {group} {metric} {check['rule']}: {detail}")
     return passed, lines
@@ -1227,6 +1469,12 @@ def evaluate_check(check, metric, means, deltas):
         return False, "no paired data"
     if entry.get("unpaired"):
         return False, f"unpaired vectors {entry['unpaired']}"
+    if "require_vectors" in check:
+        # The named vectors must each be measured in both runs: a metric missing from both for one of them
+        # is not unpaired, and would otherwise only shrink the check's denominator.
+        missing = sorted(set(check["require_vectors"]) - set(entry.get("paired", [])))
+        if missing:
+            return False, f"no paired measurement for {missing}"
     if check.get("every_vector") and entry["n"] < entry.get("vectors", 0):
         # A metric neither run reports for a vector (one only reported under a condition, say) is not
         # unpaired; a check that needs it everywhere says so.
@@ -1263,7 +1511,8 @@ def markdown(summary):
         lines.append(f"### {group} ({len(entry['vectors'])} vectors)\n")
         if group.endswith("/channel"):
             columns = ("mute_agreement", "false_mute_rate", "missed_mute_rate", "mute_rate", "dvsi_mute_rate",
-                       "first_mute_frame", "dvsi_first_mute_frame", "repeat_rate", "lsd_db", "lsd_coverage")
+                       "first_mute_frame", "dvsi_first_mute_frame", "repeat_rate", "lsd_db",
+                       "lsd_coverage") + CLEAN_DISTANCE_KEYS
             lines.append("| Vector | " + " | ".join(columns) + " |")
             lines.append("|---" * (len(columns) + 1) + "|")
             for name, flat in entry.get("rows", {}).items():
@@ -1271,6 +1520,17 @@ def markdown(summary):
                 cells = [flat.get(prefix + column) for column in columns]
                 lines.append(f"| {name} | " + " | ".join("" if v is None else f"{v:.4g}" for v in cells) + " |")
             lines.append("")
+            if group.startswith("p25/"):
+                lines.append("For P25 the columns that compare with DVSI's decode of the errored bits "
+                             "(`mute_agreement`, `false_mute_rate`, `missed_mute_rate`, `lsd_db`) record parity, not "
+                             "quality: on the vectors it read, the study of December 2026 found DVSI's P25 output "
+                             "further from its own decode of the clean bits under errors than this library's from "
+                             "its own (docs/dvsi-parity.md, \"December 2026: P25 under channel errors\"). "
+                             "`own_clean_lsd_db`, `dvsi_clean_lsd_db` and the four `_over_3db` and `_over_6db` "
+                             "shares measure each decoder against its own decode of the clean bits in this run; "
+                             "`clean_lsd_coverage` is 1 where a vector is measured and 0 where it could not be "
+                             "measured in full (blank, with the six others, for a recording with no loud frame "
+                             "that holds a spectrum).\n")
             continue
         if group.endswith("/tones"):
             lines.append("| Metric | Worst vector |")
@@ -1359,7 +1619,8 @@ def main():
         for partition in args.partitions.split(","):
             for name in PARTITIONS[partition]:
                 needed = [vectors / mode / f"{name}.bit", vectors / mode / f"{name}.pcm"]
-                # A channel-error vector is measured against DVSI's decode of the clean bits.
+                # A channel-error vector needs dam's clean bits and DVSI's decode of them too: the loud frames,
+                # the alignment, and each decoder's distance from its own clean decode come from them.
                 needed += ([vectors / mode / "dam.bit", vectors / mode / "dam.pcm"] if partition == "channel"
                            else [vectors / f"{name}.pcm"])
                 if not all(path.is_file() for path in needed):
@@ -1384,6 +1645,8 @@ def main():
         except ValueError as error:
             sys.exit(str(error))
         add_pcm_changes(summary, report, baseline)
+        add_decode_changes(summary, report, baseline)
+        add_mute_changes(summary, report, baseline)
         add_encoder_row_changes(summary, report, baseline)
     (args.out / "scoreboard.json").write_text(json.dumps(report, indent=1) + "\n")
     (args.out / "scoreboard.md").write_text(markdown(summary) + "\n")

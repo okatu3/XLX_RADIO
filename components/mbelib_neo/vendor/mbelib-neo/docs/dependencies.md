@@ -6,25 +6,23 @@ mbelib-neo keeps runtime dependencies small and reviewable.
 ## Compiled Dependencies
 
 The project compiles `pffft.c` and `pffft_common.c` from
-<https://github.com/arancormonk/pffft> into both mbelib libraries. The fork's
-separate FFTPACK reference implementation is not needed. `cmake/Pffft.cmake`
+<https://github.com/arancormonk/pffft-neo> directly into both mbelib libraries. `cmake/Pffft.cmake`
 populates a commit archive with CMake FetchContent, SHA-256 verification and
-TLS verification, without configuring the dependency's C++ project.
+TLS verification.
 `PFFFT_SHA` and `PFFFT_ARCHIVE_SHA256` in `tools/ci-dependency-pins.env` are the
 source of truth. Builds never follow a branch or tag.
 
 Normal clones need no submodule commands. A first configure from a Git clone
 needs HTTPS access to codeload.github.com. Release source bundles instead use
 the included original archive in `third_party/`, verified against the same hash. For offline packaging, provide an extracted archive or
-checkout with `-DFETCHCONTENT_SOURCE_DIR_MBELIB_PFFFT=/absolute/path/to/pffft`.
+checkout with `-DFETCHCONTENT_SOURCE_DIR_MBELIB_PFFFT=/absolute/path/to/pffft-neo`.
 This explicit override bypasses download/hash checking; the packager verifies
 its provenance and must use the compatible fork. It needs no Git metadata.
 For an already populated build, `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` avoids
 network access. Disable it before changing the pin so CMake can fetch the update.
 
-The fork retains upstream license headers. Installation includes LICENSE.txt
-and the compiled-source notices under the project's documentation `pffft/`
-directory. No public PFFFT headers or external link requirements are installed.
+Installation includes pffft-neo's README, GPL license and the inherited
+PFFFT and FFTPACK notices under the project's documentation `pffft-neo/` directory. No public PFFFT headers or external link requirements are installed.
 
 ### Manual update and rollback
 
@@ -32,8 +30,8 @@ directory. No public PFFFT headers or external link requirements are installed.
 2. Run `python3 tools/update_pffft.py FULL_40_CHARACTER_COMMIT_SHA`. It downloads
    the commit archive, checks the production layout, computes SHA-256 and
    replaces both pins together. Review the fork diff and both pin changes.
-   Refresh `LICENSES/LicenseRef-PFFFT.txt` from the dependency's LICENSE.txt
-   and CMake-generated PFFFT-NOTICES.txt, preserving their full text. Update
+   Copy the dependency's `third_party/pffft/LicenseRef-PFFFT.txt` to
+   `LICENSES/LicenseRef-PFFFT.txt` and check its GPL license against `LICENSE`. Update
    its notice hash and review record in `legal/components.json`; regenerate
    the component table with `python3 tools/legal_inventory.py --write-table`.
 3. Configure with downloads enabled and no local override. Run Debug scalar
@@ -46,7 +44,7 @@ directory. No public PFFFT headers or external link requirements are installed.
 ClusterFuzzLite checks out the same SHA with `tools/fetch-pinned-git.sh` during
 image preparation. `tools/pffft_metadata.py` generates OSV's explicit commit
 input from the pin. `tools/release_sbom.py` uses `legal/components.json` to
-record embedded PFFFT with its revision, archive checksum and exact retained
+record embedded pffft-neo with its revision, archive checksum and exact retained
 `LicenseRef-PFFFT` text before upload and attestation. Source-only OP25 tooling
 and unresolved ETSI license conclusions are recorded separately. Pin and integration edits,
 including deletions, trigger PR fuzzing and dependency scanning.
@@ -70,7 +68,7 @@ CI and local quality tools are tracked through:
 Hashed Python requirements are used where Python tooling is installed in CI.
 GitHub Actions are pinned to immutable commit SHAs by policy.
 
-Semgrep 1.184.0 pins two vulnerable dependency ranges:
+Semgrep 1.185.0 pins three vulnerable dependency ranges:
 
 - `mcp==1.29.0`, which is affected by
   [GHSA-84m7-p3x7-pcfv](https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-84m7-p3x7-pcfv).
@@ -79,12 +77,15 @@ Semgrep 1.184.0 pins two vulnerable dependency ranges:
   the fix for [GHSA-xcq7-p3pf-p88h](https://github.com/advisories/GHSA-xcq7-p3pf-p88h).
   The Semgrep requirements override the OpenTelemetry packages Semgrep names
   with 1.45.2 and 0.66b2, so the family stays in step.
+- `wcmatch~=8.3`, which holds `wcmatch` below the fix for
+  [GHSA-53pm-wgxf-c6qf](https://github.com/advisories/GHSA-53pm-wgxf-c6qf) (11.2).
+  The Semgrep requirements override it with `wcmatch==12.0.3`.
 
 Regenerate the complete hashed lockfile with the command in its header, including
 `--override .github/requirements/semgrep.in`. Install it with
 `python -m pip install --require-hashes --no-deps -r .github/requirements/semgrep.txt`
 in a dedicated Python 3.14 environment. CI checks that `pip check` reports only
-the exact Semgrep/MCP and Semgrep/OpenTelemetry metadata conflicts, then runs
+the exact Semgrep/MCP, Semgrep/OpenTelemetry and Semgrep/wcmatch metadata conflicts, then runs
 the Semgrep guardrails. When a Semgrep release accepts a patched version, drop
 that override and its expected conflict lines. When none remain, also remove
 `--no-deps` and the expected-conflict check; regenerate the lockfile and require
@@ -122,7 +123,7 @@ Dependency updates should:
 
 ### AUR packaging
 
-PFFFT remains embedded in mbelib. Neither `mbelib-neo` nor its consumer
+pffft-neo remains embedded in mbelib. Neither `mbelib-neo` nor its consumer
 `dsd-neo` needs a separate PFFFT `depends` or `makedepends` entry. The mbelib
 release and `-git` AUR workflows run `tools/update_aur_pffft.py` to append the
 pinned archive to `source`, its checksum to `sha256sums`, and the local source
@@ -141,7 +142,30 @@ makepkg --printsrcinfo > .SRCINFO
 Review and publish the AUR change with the corresponding mbelib update. The
 helper preserves the original source checksum and package dependencies.
 
-### PFFFT migration measurements
+### pffft-neo integration
+
+Speech analysis and synthesis use ordered, single-precision real FFTs with
+256 points. Encoder autocorrelation uses 512 points. The plans reuse aligned
+buffers and scratch across frames. SIMD builds use pffft-neo's default pass
+schedule and CPU/size-based AVX2 selection. The depth-first and in-place
+complex passes apply to complex FFTs only.
+
+At the move from `b7ed3cd` to pffft-neo `0a3abd8`, GCC Release with
+native tuning, fast-math and LTO produced identical encoder bits and decoded
+PCM on all 237 available DVSI development, validation, final and tone vectors
+(41,035,200 decoded samples across the three codecs). On a Ryzen 9 5950X,
+pffft-neo's benchmark driver linked against each mbelib static archive measured
+the following median nanoseconds per ordered real FFT (13 alternating samples
+per build, pinned to one core):
+
+| Points | Lanes | Direction | Previous | pffft-neo |
+| ---: | ---: | --- | ---: | ---: |
+| 256 | 4 | Forward | 116.58 | 102.01 |
+| 256 | 4 | Backward | 130.86 | 108.51 |
+| 512 | 8 | Forward | 167.35 | 150.53 |
+| 512 | 8 | Backward | 164.95 | 152.23 |
+
+### Historical PFFFT migration measurements
 
 The Debug scalar baseline at mbelib commit `c2d0b801238cd6b23e0d533e1dd8453362c61e88`
 was compared with the pinned fork across all 237 locally available DVSI vectors
@@ -176,6 +200,91 @@ exports are unchanged. A generated AUR recipe built with the local override
 and disconnected mode, and both release/VCS recipes generated the expected
 `.SRCINFO` with makepkg. Windows, macOS and ARM execution remains covered by
 the existing CI matrix and was not run on this Linux x86 host.
+
+### pffft-neo update to fd97fd6
+
+The update from `ac99e75` to `fd97fd6` changes no output. The fork's commits in
+between split large real and complex transforms into blocks that stay in the
+cache (results keep their bits), choose the split limits and the NEON
+depth-first threshold by kind of CPU (Arm CPUs identified on Linux and Android
+in a new header, `src/pffft_cpu_arm.h`, the limits in another,
+`src/pffft_split_select.h`), evaluate the twiddles in double on Linux AArch64
+with a guard that keeps the floats of the long double evaluation, and widen
+the 8-lane AVX2 sizes on Zen 3 above 2^20 points; the rest touches the fork's
+CMake, CI, benchmarks, tests, tools and README. The 256- and 512-point real
+transforms this project runs are far below every split limit. The compiled
+files are still `src/pffft.c` and `src/pffft_common.c`, so the source lists
+stay as they are; the two new headers they include are the fork's own
+GPL-2.0-or-later code, and the fork's `LICENSE` and
+`third_party/pffft/LicenseRef-PFFFT.txt` are unchanged, so
+`LICENSES/LicenseRef-PFFFT.txt` and the notice hashes in `legal/components.json`
+stay as they are. Both pins were regenerated from the immutable archive.
+
+The forward and backward 256- and 512-point real transforms gave the same bits
+under both pins (2,000 inputs per size, with and without a work buffer) built
+with GCC (scalar and SSE2 at `-O0`, SSE2 and `-march=x86-64-v3` at `-O2`,
+`-march=native`, fast-math at `-O3`, 32-bit x87 at `-O0` and `-O2`) and with
+Clang (`-O0`, `-O2`, and fast-math with LTO at `-march=x86-64-v3`). The suite
+passed in Debug (scalar, SIMD, `-march=x86-64-v3`), Release, ASan/UBSan,
+NOTONES, Clang Release with fast-math and LTO (portable and
+`-march=x86-64-v3`), 32-bit x87 Debug and Release and the consumers' plain
+Release configure, each fetching the new pin, with every golden hash (scalar,
+SSE2, AVX2) unchanged.
+
+### pffft-neo update to ac99e75
+
+The update from `0a3abd8` to `ac99e75` changes no output. The fork's commits in
+between run a twiddle-free radix-8 first pass for every real length with a lone
+factor 2 (not only powers of two), a radix-6 real pass for small lengths with a
+factor 3, a radix-6 last pass for complex lengths with a lone 2 and a 3, and
+the real radix-8 backward pass in two sweeps where its strides are multiples of
+4 KiB (among powers of two, from 8192 points with 4 lanes), with bit-identical
+results; they choose the 4-lane depth-first threshold of large complex
+transforms by CPU vendor and add output prefetching to the 4-lane passes on
+Intel CPUs, in a new translation unit, `src/pffft_prefetch_tu.c`; they also add
+an A/B accuracy driver and its comparison script. The fork states that real
+plans of powers of two are unchanged and bit identical; the 256- and 512-point
+real transforms this project runs are powers of two, and it runs no complex
+transform. `src/pffft_prefetch_tu.c` is not compiled here: the prefetching
+passes exist only where both it and `pffft.c` are built with
+`PFFFT_PREFETCH_TU`, and a build of `pffft.c` alone has none, so the compiled
+set (`src/pffft.c`, `src/pffft_common.c` and the headers they include) is the
+same list of files as before, and the source lists stay as they are. The fork's
+`LICENSE` and `third_party/pffft/LicenseRef-PFFFT.txt` are unchanged, so
+`LICENSES/LicenseRef-PFFFT.txt` and the notice hashes in
+`legal/components.json` stay as they are. Both pins were regenerated from the
+immutable archive.
+
+The suite passed in Debug (scalar, SIMD, `-march=x86-64-v3`), Release,
+ASan/UBSan, NOTONES, Clang Release with fast-math and LTO (portable and
+`-march=x86-64-v3`) and 32-bit x87 Debug and Release builds, each fetching the
+new pin, with every golden hash (scalar, SSE2, AVX2) unchanged. GCC Release
+tool builds with native tuning and SIMD, one per pin, decoded the 315 available
+DVSI bit files other than the final partition (106 D-STAR, 103 P25, 106 AMBE+2,
+12 of them soft-decision) to byte-identical frames and PCM (53,156,000 samples)
+and encoded their 315 inputs to byte-identical rows.
+
+### PFFFT update to b7ed3cd
+
+The update from `80b9c01` to `b7ed3cd` changes no output. The fork's two new
+pass-schedule switches (`src/pffft_pass_config.h`, read by
+`src/pffft_passes_impl.h`) are on by default in SIMD builds. The terminal
+radix-8 pass replaces a plan's radix-2 pass and its last radix-4 pass. The
+real 256- and 512-point transforms this project runs factor as radix-4 passes
+alone on the 4-lane backends (and the scalar build keeps the switch off), so
+their plans do not change. The in-place first pass changes only complex
+transforms, which this project does not run. The forward and backward
+transforms of both sizes gave byte-identical results under both pins in
+scalar, SSE2 and `-march=x86-64-v3` builds, and every golden hash (scalar,
+SSE2, AVX2) is unchanged. The other compiled files change only to carry the
+switches (`pffft_priv_impl.h`, `pffft_wide_impl.h`) or to move the SSE target
+test, under the same condition, from `simd/pf_sse1_float.h` into
+`simd/pf_fma_x86.h`; their notices are unchanged. The rest of the fork's
+changes touch its CMake, CI, benchmarks, tests, documentation and
+`src/pf_mixer.cpp`, which this project does not build.
+`src/pffft_pass_config.h` (BSD-3-Clause) joined the
+compiled-source notices, and the retained PFFFT text and its inventory hash
+were refreshed. Both pins were regenerated from the immutable archive.
 
 ### PFFFT update to 80b9c01
 
