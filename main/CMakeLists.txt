@@ -2,7 +2,7 @@
 # (main/, vradio/, dstar_pc/ of its v2 branch); mbelib-neo is in components/mbelib_neo.
 idf_component_register(
     SRCS "main.c" "radio_cfg.c" "status.c" "link.c" "player.c" "oled.c" "ui.c" "console.c"
-         "ambe_codec.c" "wifi_net.c" "cfg_parse.c" "dstar.c" "refl.c" "tx.c" "dsp.c" "crashinfo.c"
+         "ambe_codec.c" "wifi_net.c" "cfg_parse.c" "dstar.c" "refl.c" "tx.c" "dsp.c" "crashinfo.c" "echo_check.c"
     INCLUDE_DIRS "."
     REQUIRES mbelib_neo driver esp_adc espcoredump esp_timer nvs_flash esp_wifi esp_netif esp_event lwip esp_system vfs
 )

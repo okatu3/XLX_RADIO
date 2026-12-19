@@ -15,6 +15,7 @@
 #include "player.h"
 #include "sdkconfig.h"
 #include "status.h"
+#include "echo_check.h"
 #include "tx.h"
 #include "wifi_net.h"
 
@@ -290,6 +291,7 @@ static void help(void)
         "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
         "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
         "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
+        "  echodump                      AMBE frames of the last transmission and its echo, in hex\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
@@ -659,6 +661,8 @@ static void execute(char *line)
             outf("mic gain %+d dB\n", tx_mic_db());
             mic_test();
         }
+    } else if (!strcmp(cmd, "echodump")) {
+        echo_dump(out);
     } else if (!strcmp(cmd, "micgate") && argc <= 2) {
         if (!tx_available()) {
             out("this build has no microphone input\n");

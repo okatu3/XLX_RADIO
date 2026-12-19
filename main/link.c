@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "dstar.h"
+#include "echo_check.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
@@ -91,6 +92,7 @@ static void rx_start(const uint8_t *header, uint16_t sid, int64_t t)
     dstar_rx_init(&R.sd);
     status_rx_start(my, sfx, ur, rpt1);
     player_push_start();
+    echo_rx_start();
     ESP_LOGI(TAG, "RX start  MY %s/%s  UR %s  RPT1 %s", my, sfx, ur, rpt1);
 }
 
@@ -104,6 +106,7 @@ static void rx_finish(const char *why)
     R.ended_at = now_ms();
     player_push_end();
     ESP_LOGI(TAG, "RX end%s", why);
+    echo_rx_end();
 }
 
 static void rx_voice(unsigned seq, const uint8_t frame[DSTAR_FRAME_LEN], int64_t t)
@@ -117,10 +120,12 @@ static void rx_voice(unsigned seq, const uint8_t frame[DSTAR_FRAME_LEN], int64_t
         if (gap <= MAX_GAP_FILL) {
             player_push_lost(gap);
             status_add_lost(gap);
+            echo_rx_lost(gap);
         }
     }
     R.next_seq = (int)((seq + 1) % DSTAR_SUPERFRAME);
     player_push_voice(frame);                 /* the first 9 bytes are the AMBE */
+    echo_rx_frame(frame);
     if (dstar_rx_frame(&R.sd, frame)) {
         char msg[21];
         dstar_rx_message(&R.sd, msg);
@@ -165,6 +170,7 @@ static void tx_end_stream(int sock, const struct sockaddr_in *to, const refl_cfg
     if (!T.active) {
         return;
     }
+    echo_tx_end();
     T.active = false;
     tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, T.sd.seq, true, none, T.counter++,
                                          T.sd.has_msg ? T.sd.msg : NULL, pkt));
@@ -198,6 +204,7 @@ static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc
             for (int i = 0; i < 3; ++i) {
                 tx_send(sock, to, pkt, n);
             }
+            echo_tx_start();
             ESP_LOGI(TAG, "TX start  MY %s  RPT1 %.8s  RPT2 %.8s", rc->mycall, T.h.rpt1, T.h.rpt2);
         } else if (it.kind == TXI_VOICE && T.active && !T.ending) {
             if (T.count == PACE_RING) {                 /* far behind: drop the oldest */
@@ -229,6 +236,7 @@ static void tx_pump(int sock, const struct sockaddr_in *to, const refl_cfg_t *rc
     while (T.count > 0 && now >= T.next_us) {
         uint8_t fr[DSTAR_FRAME_LEN];
         unsigned seq = dstar_tx_frame(&T.sd, T.ring[T.head], fr);
+        echo_tx_frame(T.ring[T.head]);
         T.head = (T.head + 1) % PACE_RING;
         T.count--;
         tx_send(sock, to, pkt, refl_tx_voice(rc, T.sid, &T.h, seq, false, fr, T.counter++,
