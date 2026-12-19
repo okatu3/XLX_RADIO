@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ambe_codec.h"
@@ -155,6 +156,103 @@ static volatile tx_monitor_t s_monitor;
 void tx_set_monitor(tx_monitor_t m)
 {
     s_monitor = m;
+}
+
+/* ---------------------------------------------------------------- recording for analysis */
+/* 'micrec' records the next 1.2 s of microphone audio while PTT is held, as the encoder gets it (8 kHz, G.711
+ * mu-law), and 'micdump' prints it in base64 so it can be pasted and analysed on a PC. */
+#define REC_BYTES 9600
+static uint8_t *volatile s_rec;
+static volatile unsigned s_rec_n;
+static volatile bool s_rec_armed;
+
+static uint8_t mulaw(int16_t pcm)
+{
+    int x = pcm, sign = 0;
+    if (x < 0) {
+        x = -x;
+        sign = 0x80;
+    }
+    x += 0x84;
+    if (x > 0x7FFF) {
+        x = 0x7FFF;
+    }
+    int exp = 7;
+    for (int m = 0x4000; exp > 0 && !(x & m); m >>= 1) {
+        exp--;
+    }
+    int mant = (x >> (exp + 3)) & 0x0F;
+    return (uint8_t)~(sign | (exp << 4) | mant);
+}
+
+bool tx_rec_arm(void)
+{
+    if (!s_rec) {
+        s_rec = malloc(REC_BYTES);
+        if (!s_rec) {
+            return false;
+        }
+    }
+    s_rec_n = 0;
+    s_rec_armed = true;
+    return true;
+}
+
+static void rec_frame(const int16_t *pcm)
+{
+    if (!s_rec_armed || !s_rec) {
+        return;
+    }
+    for (int i = 0; i < 160 && s_rec_n < REC_BYTES; ++i) {
+        s_rec[s_rec_n++] = mulaw(pcm[i]);
+    }
+    if (s_rec_n >= REC_BYTES) {
+        s_rec_armed = false;
+        ESP_LOGI(TAG, "micrec: 1.2 s recorded; type  micdump");
+    }
+}
+
+void tx_rec_dump(void (*out)(const char *line))
+{
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!s_rec || s_rec_armed || !s_rec_n) {
+        out(s_rec_armed ? "still recording: hold PTT and speak\n" : "nothing recorded: type  micrec  then hold PTT\n");
+        return;
+    }
+    char line[80];
+    out("MICREC mulaw 8000\n");
+    int p = 0;
+    for (unsigned i = 0; i < s_rec_n; i += 3) {
+        uint32_t v = (uint32_t)s_rec[i] << 16;
+        int n = 1;
+        if (i + 1 < s_rec_n) {
+            v |= (uint32_t)s_rec[i + 1] << 8;
+            n++;
+        }
+        if (i + 2 < s_rec_n) {
+            v |= s_rec[i + 2];
+            n++;
+        }
+        line[p++] = b64[(v >> 18) & 63];
+        line[p++] = b64[(v >> 12) & 63];
+        line[p++] = n > 1 ? b64[(v >> 6) & 63] : '=';
+        line[p++] = n > 2 ? b64[v & 63] : '=';
+        if (p >= 76) {
+            line[p++] = '\n';
+            line[p] = 0;
+            out(line);
+            p = 0;
+        }
+    }
+    if (p) {
+        line[p++] = '\n';
+        line[p] = 0;
+        out(line);
+    }
+    out("END\n");
+    free(s_rec);
+    s_rec = NULL;
+    s_rec_n = 0;
 }
 
 tx_monitor_t tx_monitor(void)
@@ -405,6 +503,9 @@ static void tx_task(void *arg)
             }
             gate_g = g_to;
             frames++;
+            if (active) {
+                rec_frame(frame);
+            }
 
             bool raw = ptt_raw();
             ptt_same = raw != ptt ? ptt_same + 1 : 0;

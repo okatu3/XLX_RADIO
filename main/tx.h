@@ -34,6 +34,10 @@ typedef enum { TX_MON_OFF, TX_MON_RAW, TX_MON_CODEC } tx_monitor_t;
 void tx_set_monitor(tx_monitor_t m);
 tx_monitor_t tx_monitor(void);
 
+/* Record the next 1.2 s of microphone audio while PTT is held; print it (G.711 mu-law, base64). */
+bool tx_rec_arm(void);
+void tx_rec_dump(void (*out)(const char *line));
+
 /* Called by the player task each 20 ms: runs the AMBE encoder there (it has the big stack). Returns true and
  * fills out[] when a monitor frame is to be played. */
 bool tx_codec_poll(int16_t out[160]);
