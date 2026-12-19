@@ -368,7 +368,7 @@ static void tx_task(void *arg)
     /* statistics of one PTT press, printed when it ends */
     int raw_min = 4095, raw_max = 0;
     unsigned clipped = 0, wrong_chan = 0, spikes = 0;
-    int m3[3] = { 2048, 2048, 2048 };
+    int w7[7] = { 2048, 2048, 2048, 2048, 2048, 2048, 2048 };
     static float hfr[160];
     float hp2_x1 = 0, hp2_x2 = 0, hp2_y1 = 0, hp2_y2 = 0;
     float gate_g = 0.0f;
@@ -417,17 +417,40 @@ static void tx_task(void *arg)
             int rv = ADC_DATA(p);
             raw_min = rv < raw_min ? rv : raw_min;
             raw_max = rv > raw_max ? rv : raw_max;
-            /* A single wild ADC result (heard as a click) is replaced by the mean of its neighbours: the middle
-             * of the last three results is a spike when it jumps the same way, by more than 300, from both
-             * neighbours while they agree with each other. Ordinary waveforms pass untouched (one result late). */
-            m3[0] = m3[1];
-            m3[1] = m3[2];
-            m3[2] = rv;
-            int mid = m3[1];
-            int d0 = mid - m3[0], d2 = mid - m3[2], d02 = m3[0] - m3[2];
-            if (((d0 > 300 && d2 > 300) || (d0 < -300 && d2 < -300)) && d02 < 150 && d02 > -150) {
-                mid = (m3[0] + m3[2]) / 2;
-                m3[1] = mid;
+            /* Clicks: a burst of 1..3 wild ADC results (supply or Wi-Fi interference) is replaced by the median of
+             * the 7 results around it. A result is wild when it is further from that median than 300 and than
+             * 5 times the median distance of the 7 from it, so loud speech (wide but smooth) passes untouched.
+             * Output is 3 results (0.15 ms) late. */
+            memmove(w7, w7 + 1, 6 * sizeof(int));
+            w7[6] = rv;
+            int srt[7];
+            memcpy(srt, w7, sizeof(srt));
+            for (int a = 1; a < 7; ++a) {
+                int v = srt[a], b = a - 1;
+                while (b >= 0 && srt[b] > v) {
+                    srt[b + 1] = srt[b];
+                    b--;
+                }
+                srt[b + 1] = v;
+            }
+            int med = srt[3];
+            int dev[7];
+            for (int a = 0; a < 7; ++a) {
+                dev[a] = w7[a] > med ? w7[a] - med : med - w7[a];
+            }
+            for (int a = 1; a < 7; ++a) {
+                int v = dev[a], b = a - 1;
+                while (b >= 0 && dev[b] > v) {
+                    dev[b + 1] = dev[b];
+                    b--;
+                }
+                dev[b + 1] = v;
+            }
+            int lim = 5 * dev[3] > 300 ? 5 * dev[3] : 300;
+            int mid = w7[3];
+            if (mid - med > lim || med - mid > lim) {
+                mid = med;
+                w7[3] = med;
                 spikes++;
             }
             float x = (float)mid;
