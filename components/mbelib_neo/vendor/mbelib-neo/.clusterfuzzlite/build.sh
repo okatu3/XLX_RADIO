@@ -23,7 +23,7 @@ COMMON_CFLAGS=(
   -I"$GEN_INCLUDE_DIR"
   -I"$PROJECT_DIR"
   -I"$PROJECT_DIR/src/internal"
-  -I"$SRC/pffft-neo/include/pffft"
+  -I"$SRC/pffft/include/pffft"
 )
 
 PROJECT_WARNING_FLAGS=(
@@ -41,7 +41,6 @@ sources=(
   src/ambe/ambe3600x2450_enc.c
   src/ambe/ambe_common.c
   src/ambe/ambe_encoder.c
-  src/ambe/ambe_enc_search.c
   src/ecc/ecc_soft.c
   src/ecc/ecc_soft_search.c
   src/ecc/ecc_soft_search_avx2.c
@@ -80,11 +79,11 @@ for source in "${sources[@]}"; do
   objects+=("$object")
 done
 
-# Compile the same pffft-neo sources as the CMake build.
+# Production PFFFT only; FFTPACK is the fork's separate reference implementation.
 for source in pffft.c pffft_common.c; do
   object="$OBJ_DIR/pffft_$source.o"
   "$CC" "${FUZZ_CFLAGS[@]}" "${COMMON_CFLAGS[@]}" "${PROJECT_WARNING_FLAGS[@]}" \
-    -c "$SRC/pffft-neo/src/$source" -o "$object"
+    -c "$SRC/pffft/src/$source" -o "$object"
   objects+=("$object")
 done
 

@@ -319,17 +319,20 @@ static void tx_task(void *arg)
             int rv = ADC_DATA(p);
             raw_min = rv < raw_min ? rv : raw_min;
             raw_max = rv > raw_max ? rv : raw_max;
-            /* median of the last 3 results: the ESP32 ADC sometimes returns a single wild value, heard as a
-             * click; a median removes it and leaves the voice (3500 Hz at ~20 kHz) all but untouched */
+            /* A single wild ADC result (heard as a click) is replaced by the mean of its neighbours: the middle
+             * of the last three results is a spike when it jumps the same way, by more than 300, from both
+             * neighbours while they agree with each other. Ordinary waveforms pass untouched (one result late). */
             m3[0] = m3[1];
             m3[1] = m3[2];
             m3[2] = rv;
-            int lo = m3[0] < m3[1] ? m3[0] : m3[1], hi = m3[0] < m3[1] ? m3[1] : m3[0];
-            int med = rv < lo ? lo : rv > hi ? hi : rv;
-            if (med != rv && (rv - med > 200 || med - rv > 200)) {
+            int mid = m3[1];
+            int d0 = mid - m3[0], d2 = mid - m3[2], d02 = m3[0] - m3[2];
+            if (((d0 > 300 && d2 > 300) || (d0 < -300 && d2 < -300)) && d02 < 150 && d02 > -150) {
+                mid = (m3[0] + m3[2]) / 2;
+                m3[1] = mid;
                 spikes++;
             }
-            float x = (float)med;
+            float x = (float)mid;
             /* DC blocker (about 20 Hz): the microphone amplifier sits at half the supply */
             float y = x - hp_x + 0.995f * hp_y;
             hp_x = x;
