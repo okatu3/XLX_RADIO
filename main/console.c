@@ -286,6 +286,8 @@ static void help(void)
 #endif
         "  mic                           microphone gain and a 10 s level meter\n"
         "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
+        "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
@@ -655,6 +657,26 @@ static void execute(char *line)
             outf("mic gain %+d dB\n", tx_mic_db());
             mic_test();
         }
+    } else if (!strcmp(cmd, "mictest") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+            return;
+        }
+        if (argc == 2) {
+            if (!strcmp(argv[1], "raw")) {
+                tx_set_monitor(TX_MON_RAW);
+            } else if (!strcmp(argv[1], "codec")) {
+                tx_set_monitor(TX_MON_CODEC);
+            } else if (!strcmp(argv[1], "off")) {
+                tx_set_monitor(TX_MON_OFF);
+            } else {
+                out("ERR: mictest raw | codec | off\n");
+                return;
+            }
+        }
+        static const char *const names[] = { "off (PTT transmits)", "raw: PTT plays the microphone here, nothing is sent",
+                                              "codec: PTT plays the microphone through the AMBE codec here, nothing is sent" };
+        outf("mictest %s\n", names[tx_monitor()]);
     } else if (!strcmp(cmd, "txmsg") && argc == 2) {
         const char *m = strcmp(argv[1], "-") ? argv[1] : "";
         if (strlen(m) > 20) {

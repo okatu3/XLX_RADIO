@@ -24,5 +24,12 @@ typedef struct {
 } tx_item_t;
 bool tx_next(tx_item_t *it);         /* false = nothing waiting */
 
-/* Called by the player task each 20 ms: runs the AMBE encoder there (it has the big stack). */
-void tx_codec_poll(void);
+/* Local monitor (not saved; nothing is sent on the air): while PTT is held, hear the microphone in our own
+ * speaker, either as the ADC reads it (raw) or through the AMBE encoder and decoder (codec). */
+typedef enum { TX_MON_OFF, TX_MON_RAW, TX_MON_CODEC } tx_monitor_t;
+void tx_set_monitor(tx_monitor_t m);
+tx_monitor_t tx_monitor(void);
+
+/* Called by the player task each 20 ms: runs the AMBE encoder there (it has the big stack). Returns true and
+ * fills out[] when a monitor frame is to be played. */
+bool tx_codec_poll(int16_t out[160]);

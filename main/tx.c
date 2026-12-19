@@ -121,8 +121,20 @@ bool tx_next(tx_item_t *it)
  * microphone and hands 20 ms frames over through s_pcmq; tx_codec_poll() runs in the player task. */
 typedef struct {
     uint8_t kind;                             /* tx_kind_t */
+    uint8_t mon;                              /* tx_monitor_t: local monitor, do not send */
     int16_t pcm[160];
 } pcm_item_t;
+static volatile tx_monitor_t s_monitor;
+
+void tx_set_monitor(tx_monitor_t m)
+{
+    s_monitor = m;
+}
+
+tx_monitor_t tx_monitor(void)
+{
+    return s_monitor;
+}
 static QueueHandle_t s_pcmq;
 
 #if HAVE_TX
@@ -181,10 +193,14 @@ static bool IRAM_ATTR on_ovf(adc_continuous_handle_t h, const adc_continuous_evt
     return false;
 }
 
+static uint8_t s_mon_now;
+static unsigned s_chan;                   /* our ADC1 channel */                 /* monitor mode of the current PTT press */
+
 static void to_codec(tx_kind_t k, const int16_t *pcm)
 {
     static pcm_item_t it;
     it.kind = (uint8_t)k;
+    it.mon = s_mon_now;
     if (pcm) {
         memcpy(it.pcm, pcm, sizeof(it.pcm));
     }
@@ -218,6 +234,11 @@ static void tx_task(void *arg)
     int ptt_same = 0;
     bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
     int64_t t_start = 0;
+    /* statistics of one PTT press, printed when it ends */
+    int raw_min = 4095, raw_max = 0;
+    unsigned clipped = 0, wrong_chan = 0, spikes = 0;
+    int m3[3] = { 2048, 2048, 2048 };
+    int peak = 0;
     unsigned lvl_div = 0;
 
     for (;;) {
@@ -253,7 +274,24 @@ static void tx_task(void *arg)
         float gain = 16.0f * powf(10.0f, (float)s_cfg.mic_db / 20.0f);   /* 12-bit ADC -> 16-bit, then gain */
         for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
             const adc_digi_output_data_t *p = (const adc_digi_output_data_t *)&buf[i];
-            float x = (float)ADC_DATA(p);
+            if (ADC_CHAN(p) != s_chan) {
+                wrong_chan++;                 /* not our pin: a stray result would be a click */
+                continue;
+            }
+            int rv = ADC_DATA(p);
+            raw_min = rv < raw_min ? rv : raw_min;
+            raw_max = rv > raw_max ? rv : raw_max;
+            /* median of the last 3 results: the ESP32 ADC sometimes returns a single wild value, heard as a
+             * click; a median removes it and leaves the voice (3500 Hz at ~20 kHz) all but untouched */
+            m3[0] = m3[1];
+            m3[1] = m3[2];
+            m3[2] = rv;
+            int lo = m3[0] < m3[1] ? m3[0] : m3[1], hi = m3[0] < m3[1] ? m3[1] : m3[0];
+            int med = rv < lo ? lo : rv > hi ? hi : rv;
+            if (med != rv && (rv - med > 200 || med - rv > 200)) {
+                spikes++;
+            }
+            float x = (float)med;
             /* DC blocker (about 20 Hz): the microphone amplifier sits at half the supply */
             float y = x - hp_x + 0.995f * hp_y;
             hp_x = x;
@@ -273,7 +311,13 @@ static void tx_task(void *arg)
             acc -= step;                      /* the output instant lies acc input samples before this one */
             float v = (f + (f_prev - f) * acc) * gain;
             f_prev = f;
-            frame[nframe++] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
+            if (v > 32767.0f || v < -32768.0f) {
+                clipped++;
+            }
+            int16_t o = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
+            int a = o < 0 ? -o : o;
+            peak = a > peak ? a : peak;
+            frame[nframe++] = o;
             if (nframe < 160) {
                 continue;
             }
@@ -306,15 +350,22 @@ static void tx_task(void *arg)
             if (active) {
                 radio_status_t st;
                 status_get(&st);
-                const char *stop = !ptt ? NULL : st.link != LINK_UP ? "LINK LOST"
+                const char *stop = !ptt ? NULL : s_mon_now ? "" : st.link != LINK_UP ? "LINK LOST"
                                    : (now - t_start) / 1000 > TOT_MS ? "TIME OUT" : "";
                 if (stop && !stop[0]) {
                     to_codec(TXI_VOICE, frame);
                 } else {
                     to_codec(TXI_END, NULL);
                     active = false;
-                    status_tx_end();
-                    if (stop) {
+                    if (!s_mon_now) {
+                        status_tx_end();
+                    }
+                    ESP_LOGI(TAG, "mic: ADC %d..%d of 0..4095, peak %.1f dBFS, %u samples clipped, %u stray results, %u spikes removed",
+                             raw_min, raw_max, peak ? 20.0 * log10(peak / 32768.0) : -90.0, clipped, wrong_chan,
+                             spikes);
+                    if (s_mon_now) {
+                        ESP_LOGI(TAG, "monitor end");
+                    } else if (stop) {
                         latched = true;
                         status_tx_note(stop);
                         ESP_LOGW(TAG, "TX stopped: %s", stop);
@@ -325,7 +376,14 @@ static void tx_task(void *arg)
                     }
                 }
             } else if (ptt && !latched) {
-                const char *why = tx_refusal();
+                s_mon_now = (uint8_t)s_monitor;
+                radio_status_t st;
+                status_get(&st);
+                const char *why = !s_mon_now ? tx_refusal() : st.rx_active ? "BUSY" : NULL;
+                raw_min = 4095;
+                raw_max = 0;
+                clipped = wrong_chan = spikes = 0;
+                peak = 0;
                 if (why) {
                     latched = true;
                     status_tx_note(why);
@@ -334,9 +392,14 @@ static void tx_task(void *arg)
                     to_codec(TXI_START, NULL);
                     active = true;
                     t_start = now;
-                    status_tx_start();
-                    ESP_LOGI(TAG, "TX start (free heap %u, lowest %u)", (unsigned)esp_get_free_heap_size(),
-                             (unsigned)esp_get_minimum_free_heap_size());
+                    if (s_mon_now) {
+                        ESP_LOGI(TAG, "monitor start (%s): not sent on the air",
+                                 s_mon_now == TX_MON_RAW ? "raw microphone" : "through the AMBE codec");
+                    } else {
+                        status_tx_start();
+                        ESP_LOGI(TAG, "TX start (free heap %u, lowest %u)", (unsigned)esp_get_free_heap_size(),
+                                 (unsigned)esp_get_minimum_free_heap_size());
+                    }
                 }
             }
         }
@@ -366,6 +429,7 @@ bool tx_start(void)
         ESP_LOGE(TAG, "GPIO %d is not an ADC1 pin: no microphone", CONFIG_XR_MIC_ADC);
         return false;
     }
+    s_chan = (unsigned)chan;
     adc_continuous_handle_t adc = NULL;
     adc_continuous_handle_cfg_t hc = {
         .max_store_buf_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES * 4,   /* about 100 ms: room while a frame is encoded */
@@ -403,15 +467,30 @@ bool tx_start(void)
 #endif
 }
 
-/* Player task: encode what the microphone task has queued (returns at once when nothing is waiting). */
-void tx_codec_poll(void)
+/* Player task: encode what the microphone task has queued (returns at once when nothing is waiting). A monitor
+ * frame is returned for the player instead (one per call: the player plays one frame each 20 ms). */
+bool tx_codec_poll(int16_t out[160])
 {
 #if HAVE_TX
     static pcm_item_t it;
-    static int64_t enc_us;
+    static int64_t enc_us, enc_max;
     static unsigned enc_n, enc_total, enc_fail;
-    static int64_t enc_max;
     while (s_pcmq && xQueueReceive(s_pcmq, &it, 0) == pdTRUE) {
+        if (it.mon) {
+            if (it.kind == TXI_START) {
+                ambe_encoder_reset();
+                ambe_decoder_reset();
+            } else if (it.kind == TXI_VOICE) {
+                uint8_t ambe[9];
+                if (it.mon == TX_MON_RAW) {
+                    memcpy(out, it.pcm, sizeof(it.pcm));
+                } else if (!ambe_encode_dstar(it.pcm, ambe) || !ambe_decode_dstar(ambe, out)) {
+                    memset(out, 0, sizeof(it.pcm));
+                }
+                return true;
+            }
+            continue;
+        }
         if (it.kind == TXI_START) {
             ambe_encoder_reset();
             enc_us = 0;
@@ -434,10 +513,7 @@ void tx_codec_poll(void)
             if (dt > enc_max) {
                 enc_max = dt;
             }
-            if (++enc_n == 1) {
-                ESP_LOGI(TAG, "first frame encoded in %u us, player stack left %u", (unsigned)enc_us,
-                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
-            } else if (enc_n == 250) {
+            if (++enc_n == 250) {
                 ESP_LOGI(TAG, "encoder: %u us per 20 ms frame, player stack left %u", (unsigned)(enc_us / enc_n),
                          (unsigned)uxTaskGetStackHighWaterMark(NULL));
                 enc_us = 0;
@@ -449,5 +525,8 @@ void tx_codec_poll(void)
             send_item(TXI_END, NULL);
         }
     }
+#else
+    (void)out;
 #endif
+    return false;
 }

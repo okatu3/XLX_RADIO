@@ -232,7 +232,8 @@ static void player_task(void *arg)
             }
         }
         update_gain();
-        tx_codec_poll();                       /* our own transmission: encode here (see tx.c) */
+        static int16_t mon[160];
+        bool mon_ready = tx_codec_poll(mon);   /* our own transmission: encode here (see tx.c) */
 
         if (active && buffering && (s_count >= JITTER || ring_has_end())) {
             buffering = false;
@@ -268,6 +269,10 @@ static void player_task(void *arg)
             }
         }
 
+        if (!sound && mon_ready) {             /* local microphone monitor ('mictest') */
+            memcpy(pcm, mon, sizeof(pcm));
+            sound = true;
+        }
         if (sound) {
             if (!amp_on) {
                 amp_enable(true);
