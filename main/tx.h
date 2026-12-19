@@ -13,6 +13,10 @@ bool tx_ptt_pressed(void);           /* PTT pin held at GND now */
 #define TX_MIC_DB_MAX 30
 int tx_mic_db(void);
 bool tx_set_mic_db(int db);
+#define TX_GATE_DB_MIN -70
+#define TX_GATE_DB_MAX -20
+int tx_gate_db(void);                /* noise gate threshold in dBFS, 0 = off */
+bool tx_set_gate_db(int db);
 void tx_get_message(char out[21]);   /* slow data message sent with our voice ("" = none) */
 bool tx_set_message(const char *msg);
 

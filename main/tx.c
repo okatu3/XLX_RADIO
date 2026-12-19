@@ -1,6 +1,7 @@
 #include "tx.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -44,9 +45,11 @@ typedef struct {
     uint8_t version;
     int8_t mic_db;
     char msg[21];
+    int8_t gate_db;                           /* noise gate threshold in dBFS, 0 = off (version 2) */
 } tx_cfg_t;
 
-static tx_cfg_t s_cfg = { .version = 1, .mic_db = 0 };
+#define GATE_DEFAULT -45
+static tx_cfg_t s_cfg = { .version = 2, .mic_db = 0, .gate_db = GATE_DEFAULT };
 
 static void cfg_load(void)
 {
@@ -56,8 +59,17 @@ static void cfg_load(void)
     }
     tx_cfg_t t;
     size_t len = sizeof(t);
-    if (nvs_get_blob(h, "tx", &t, &len) == ESP_OK && len == sizeof(t) && t.version == 1 &&
+    memset(&t, 0, sizeof(t));
+    if (nvs_get_blob(h, "tx", &t, &len) == ESP_OK &&
+        ((t.version == 1 && len == offsetof(tx_cfg_t, gate_db)) || (t.version == 2 && len == sizeof(t))) &&
         t.mic_db >= TX_MIC_DB_MIN && t.mic_db <= TX_MIC_DB_MAX && memchr(t.msg, 0, sizeof(t.msg))) {
+        if (t.version == 1) {
+            t.version = 2;
+            t.gate_db = GATE_DEFAULT;
+        }
+        if (t.gate_db != 0 && (t.gate_db < TX_GATE_DB_MIN || t.gate_db > TX_GATE_DB_MAX)) {
+            t.gate_db = GATE_DEFAULT;
+        }
         s_cfg = t;
     }
     nvs_close(h);
@@ -88,6 +100,20 @@ bool tx_set_mic_db(int db)
         return false;
     }
     s_cfg.mic_db = (int8_t)db;
+    return cfg_save();
+}
+
+int tx_gate_db(void)
+{
+    return s_cfg.gate_db;
+}
+
+bool tx_set_gate_db(int db)
+{
+    if (db != 0 && (db < TX_GATE_DB_MIN || db > TX_GATE_DB_MAX)) {
+        return false;
+    }
+    s_cfg.gate_db = (int8_t)db;
     return cfg_save();
 }
 
@@ -209,6 +235,13 @@ static void to_codec(tx_kind_t k, const int16_t *pcm)
     }
 }
 
+/* 2nd-order Butterworth high-pass, 250 Hz at 8000 Hz (RBJ cookbook, Q = 0.7071) */
+#define HP_B0 0.87033078f
+#define HP_B1 -1.74066156f
+#define HP_B2 0.87033078f
+#define HP_A1 -1.72377617f
+#define HP_A2 0.75754694f
+
 static float s_fir[FIR_TAPS];
 static float s_hist[2 * FIR_TAPS];
 static int s_hpos;
@@ -238,6 +271,11 @@ static void tx_task(void *arg)
     int raw_min = 4095, raw_max = 0;
     unsigned clipped = 0, wrong_chan = 0, spikes = 0;
     int m3[3] = { 2048, 2048, 2048 };
+    static float hfr[160];
+    float hp2_x1 = 0, hp2_x2 = 0, hp2_y1 = 0, hp2_y2 = 0;
+    float gate_g = 0.0f;
+    int gate_hang = 0;
+    unsigned gated = 0, frames = 0;
     int peak = 0;
     unsigned lvl_div = 0;
 
@@ -324,15 +362,46 @@ static void tx_task(void *arg)
             nframe = 0;
 
             /* ---- one 20 ms frame */
-            double en = 0;
+            /* High-pass at 250 Hz (2nd order Butterworth): hum and rumble under the voice band only make the
+             * AMBE encoder warble. */
+            float en = 0.0f;
             for (int k = 0; k < 160; ++k) {
-                en += (double)frame[k] * frame[k];
+                float xin = (float)frame[k];
+                float yo = HP_B0 * xin + HP_B1 * hp2_x1 + HP_B2 * hp2_x2 - HP_A1 * hp2_y1 - HP_A2 * hp2_y2;
+                hp2_x2 = hp2_x1;
+                hp2_x1 = xin;
+                hp2_y2 = hp2_y1;
+                hp2_y1 = yo;
+                hfr[k] = yo;
+                en += yo * yo;
             }
+            en /= 160.0f;
+            float fr_db = en < 1.0f ? -90.0f : 10.0f * log10f(en / (32768.0f * 32768.0f));
             if (++lvl_div >= 5) {
                 lvl_div = 0;
-                en /= 160.0;
-                status_mic_level(en < 1.0 ? -90.0f : (float)(10.0 * log10(en / (32768.0 * 32768.0))));
+                status_mic_level(fr_db);
             }
+            /* Noise gate: between words the encoder turns room noise into squeals, so frames below the
+             * threshold (after 300 ms of hang time) are sent as silence; the gain ramps over one frame. */
+            float g_to = 1.0f;
+            if (s_cfg.gate_db != 0) {
+                if (fr_db >= (float)s_cfg.gate_db) {
+                    gate_hang = 15;
+                } else if (gate_hang > 0) {
+                    gate_hang--;
+                }
+                g_to = gate_hang > 0 ? 1.0f : 0.0f;
+                if (g_to == 0.0f && gate_g == 0.0f) {
+                    gated++;
+                }
+            }
+            for (int k = 0; k < 160; ++k) {
+                float g = gate_g + (g_to - gate_g) * (float)(k + 1) / 160.0f;
+                float v2 = hfr[k] * g;
+                frame[k] = (int16_t)(v2 > 32767.0f ? 32767 : v2 < -32768.0f ? -32768 : lrintf(v2));
+            }
+            gate_g = g_to;
+            frames++;
 
             bool raw = ptt_raw();
             ptt_same = raw != ptt ? ptt_same + 1 : 0;
@@ -360,9 +429,10 @@ static void tx_task(void *arg)
                     if (!s_mon_now) {
                         status_tx_end();
                     }
-                    ESP_LOGI(TAG, "mic: ADC %d..%d of 0..4095, peak %.1f dBFS, %u samples clipped, %u stray results, %u spikes removed",
+                    ESP_LOGI(TAG, "mic: ADC %d..%d of 0..4095, peak %.1f dBFS, %u samples clipped, %u stray results, %u spikes removed; "
+                             "noise gate %d dBFS closed %u of %u frames",
                              raw_min, raw_max, peak ? 20.0 * log10(peak / 32768.0) : -90.0, clipped, wrong_chan,
-                             spikes);
+                             spikes, s_cfg.gate_db, gated, frames);
                     if (s_mon_now) {
                         ESP_LOGI(TAG, "monitor end");
                     } else if (stop) {
@@ -382,7 +452,9 @@ static void tx_task(void *arg)
                 const char *why = !s_mon_now ? tx_refusal() : st.rx_active ? "BUSY" : NULL;
                 raw_min = 4095;
                 raw_max = 0;
-                clipped = wrong_chan = spikes = 0;
+                clipped = wrong_chan = spikes = gated = frames = 0;
+                gate_g = 0.0f;
+                gate_hang = 0;
                 peak = 0;
                 if (why) {
                     latched = true;

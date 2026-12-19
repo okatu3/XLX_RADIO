@@ -186,8 +186,9 @@ static void show(void)
     if (tx_available()) {
         char msg[21];
         tx_get_message(msg);
-        outf("Transmit  : mic GPIO %d, PTT GPIO %d to GND; mic gain %+d dB; message \"%s\"%s\n", CONFIG_XR_MIC_ADC,
-             CONFIG_XR_PTT, tx_mic_db(), msg, radio_cfg_is_nocall(c.callsign) ? "  (off: NOCALL)" : "");
+        outf("Transmit  : mic GPIO %d, PTT GPIO %d to GND; mic gain %+d dB; noise gate %d dBFS (0 = off); "
+             "message \"%s\"%s\n", CONFIG_XR_MIC_ADC, CONFIG_XR_PTT, tx_mic_db(), tx_gate_db(), msg,
+             radio_cfg_is_nocall(c.callsign) ? "  (off: NOCALL)" : "");
     } else {
         out("Transmit  : not in this build (no microphone / PTT pin)\n");
     }
@@ -286,6 +287,7 @@ static void help(void)
 #endif
         "  mic                           microphone gain and a 10 s level meter\n"
         "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
         "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
         "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
@@ -657,6 +659,27 @@ static void execute(char *line)
             outf("mic gain %+d dB\n", tx_mic_db());
             mic_test();
         }
+    } else if (!strcmp(cmd, "micgate") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+            return;
+        }
+        if (argc == 2) {
+            long v = 0;
+            if (strcmp(argv[1], "off")) {
+                char *end;
+                v = strtol(argv[1], &end, 10);
+                if (*end || v < TX_GATE_DB_MIN || v > TX_GATE_DB_MAX) {
+                    outf("ERR: micgate %d..%d (dBFS) or off\n", TX_GATE_DB_MIN, TX_GATE_DB_MAX);
+                    return;
+                }
+            }
+            if (!tx_set_gate_db((int)v)) {
+                out("ERR: save failed\n");
+                return;
+            }
+        }
+        tx_gate_db() ? outf("noise gate %d dBFS\n", tx_gate_db()) : out("noise gate off\n");
     } else if (!strcmp(cmd, "mictest") && argc <= 2) {
         if (!tx_available()) {
             out("this build has no microphone input\n");
