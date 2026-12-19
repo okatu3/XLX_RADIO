@@ -265,7 +265,7 @@ static void help(void)
         "  ip dhcp                       get the address by DHCP (default); reboot to apply\n"
         "  ip <addr> <mask> <gw> [dns]   static address; reboot to apply\n"
         "  wifiscan                      list Wi-Fi networks\n"
-        "  call <CALLSIGN>               your callsign for the link\n"
+        "  call <CALLSIGN> [A..Z]        your callsign for the link, and our module letter (default D)\n"
         "  call NOCALL                   no callsign: listen only (default; PTT does nothing)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
@@ -555,14 +555,22 @@ static void execute(char *line)
         c.net.gw = gw;
         c.net.dns = argc == 5 ? dns : gw;
         cfg_set(&c, true) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
-    } else if (!strcmp(cmd, "call") && argc == 2) {
+    } else if (!strcmp(cmd, "call") && (argc == 2 || argc == 3)) {
         upcase(argv[1]);
         if (!radio_cfg_valid_callsign(argv[1])) {
             out("ERR: callsign 3..8 letters and digits, e.g.  call JA1ABC  (or  call NOCALL  to listen without one)\n");
             return;
         }
+        if (argc == 3) {
+            upcase(argv[2]);
+            if (strlen(argv[2]) != 1 || !isalpha((unsigned char)argv[2][0])) {
+                out("ERR: our module (suffix) is one letter A..Z, e.g.  call JA1ABC G\n");
+                return;
+            }
+            c.mymod = argv[2][0];
+        }
         snprintf(c.callsign, sizeof(c.callsign), "%s", argv[1]);
-        cfg_set(&c, true) ? outf("saved: %s. Linking.\n", c.callsign) : out("ERR: save failed\n");
+        cfg_set(&c, true) ? outf("saved: %s %c. Linking.\n", c.callsign, c.mymod) : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "refl") && argc >= 3 && argc <= 6) {
         upcase(argv[1]);
         upcase(argv[2]);
