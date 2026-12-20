@@ -41,7 +41,9 @@ static const char *TAG = "tx";
 #define ADC_RATE    24000                     /* asked for; the plain ESP32 cannot sample slower than 20 kHz */
 #define FIR_TAPS    72                        /* anti-alias low-pass before going down to 8 kHz */
 #define RATE_WIN_US 2000000                   /* the real ADC rate is measured over this, continuously */
-#define CHUNK       480                       /* ADC results per read (20 ms) at oversampling 1 */
+#define CHUNK       120                       /* ADC results per DMA frame (5 ms) at oversampling 1. Small on purpose: the
+                                               * driver keeps 5 DMA frames plus the store buffer in internal RAM */
+#define STORE_FR    8                         /* store buffer: 40 ms, room while the player encodes a frame */
 #define OS_MAX      4                         /* oversampling: the ADC runs this many times faster and groups of
                                                * results are averaged (each doubling lowers the ADC's own noise) */
 #define SUB         4                         /* averaged results are kept in 1/4 LSB units */
@@ -687,7 +689,7 @@ static void tx_task_es(void *arg)
 static void tx_task(void *arg)
 {
     adc_continuous_handle_t adc = (adc_continuous_handle_t)arg;
-    static uint8_t buf[CHUNK * OS_MAX * SOC_ADC_DIGI_RESULT_BYTES];
+    static uint8_t buf[2 * CHUNK * OS_MAX * SOC_ADC_DIGI_RESULT_BYTES];
     const int os = s_os;
     int gsum = 0, gn = 0;                     /* oversampling group being summed */
     /* The ADC does not run at exactly the rate asked for (a plain ESP32 gave 19.7 kHz for 24 kHz), so its real
@@ -708,7 +710,7 @@ static void tx_task(void *arg)
 
     for (;;) {
         uint32_t got = 0;
-        esp_err_t e = adc_continuous_read(adc, buf, CHUNK * os * SOC_ADC_DIGI_RESULT_BYTES, &got, 200);
+        esp_err_t e = adc_continuous_read(adc, buf, 2 * CHUNK * os * SOC_ADC_DIGI_RESULT_BYTES, &got, 200);
         if (e != ESP_OK) {
             if (e != ESP_ERR_TIMEOUT) {
                 ESP_LOGW(TAG, "ADC read: %s", esp_err_to_name(e));
@@ -857,7 +859,7 @@ bool tx_start(void)
     }
     adc_continuous_handle_t adc = NULL;
     adc_continuous_handle_cfg_t hc = {
-        .max_store_buf_size = CHUNK * s_os * SOC_ADC_DIGI_RESULT_BYTES * (s_os > 1 ? 3 : 4),   /* 60..80 ms */
+        .max_store_buf_size = CHUNK * s_os * SOC_ADC_DIGI_RESULT_BYTES * STORE_FR,
         .conv_frame_size = CHUNK * s_os * SOC_ADC_DIGI_RESULT_BYTES,
     };
     if (adc_continuous_new_handle(&hc, &adc) != ESP_OK) {
