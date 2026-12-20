@@ -17,6 +17,8 @@
 #include "status.h"
 #include "echo_check.h"
 #include "tx.h"
+#include "driver/gpio.h"
+#include "i2c_bus.h"
 #if CONFIG_XR_ES8388
 #include "es8388.h"
 #endif
@@ -297,8 +299,10 @@ static void help(void)
         "  micrec | micdump              record 1.2 s of the microphone at the next PTT / print it (base64)\n"
         "  echodump                      AMBE frames of the last transmission and its echo, in hex\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
+        "  i2cscan                       list the I2C devices that answer (OLED, ES8388, ...)\n"
 #if CONFIG_XR_ES8388
         "  esmic jack | headset          ES8388 microphone: MIC/LINE jack or the headset (TRRS) mic (not saved)\n"
+        "  esinit                        set up the ES8388 again (after fixing the wiring)\n"
         "  esgain <0..8>                 ES8388 microphone preamp, 3 dB steps (8 = +24 dB, the default; not saved)\n"
 #endif
         "  vol <0..20>                   volume (14 = 0 dB)\n"
@@ -755,6 +759,24 @@ static void execute(char *line)
         }
         outf("ES8388 mic preamp %d = +%d dB%s\n", es8388_mic_gain(), es8388_mic_gain() * 3,
              es8388_present() ? "" : " (ES8388 not found)");
+#endif
+    } else if (!strcmp(cmd, "i2cscan")) {
+        uint8_t f[16];
+        int n = i2c_bus_scan(f, 16);
+        outf("SDA GPIO %d = %d, SCL GPIO %d = %d (1 = idle high, 0 = stuck low: wiring or power)\n", CONFIG_XR_I2C_SDA,
+             gpio_get_level(CONFIG_XR_I2C_SDA), CONFIG_XR_I2C_SCL, gpio_get_level(CONFIG_XR_I2C_SCL));
+        if (n < 0) {
+            out("ERR: no I2C bus\n");
+        } else {
+            for (int i = 0; i < n; ++i) {
+                outf("  0x%02x%s\n", f[i], f[i] == 0x10 ? " ES8388" : f[i] == 0x33 ? " Module Audio controller"
+                                          : f[i] == 0x3c || f[i] == 0x3d ? " OLED" : "");
+            }
+            outf("%d device(s)\n", n);
+        }
+#if CONFIG_XR_ES8388
+    } else if (!strcmp(cmd, "esinit")) {
+        es8388_start() ? out("ES8388 ready\n") : out("ERR: ES8388 does not answer (try i2cscan)\n");
 #endif
     } else if (!strcmp(cmd, "beep")) {
         player_push_beep();
