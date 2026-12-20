@@ -16,6 +16,9 @@
 #include "sdkconfig.h"
 #include "status.h"
 #include "tx.h"
+#if CONFIG_XR_ES8388
+#include "es8388.h"
+#endif
 
 static const char *TAG = "player";
 
@@ -27,10 +30,18 @@ static const char *TAG = "player";
 #error "CONFIG_XR_SAMPLE_RATE must be 8000, 16000, 24000, 32000, 40000 or 48000"
 #endif
 /* Speaker I2S port. On the plain ESP32 the ADC's DMA (microphone) needs I2S0, so the speaker takes I2S1. */
-#if CONFIG_IDF_TARGET_ESP32
+#if CONFIG_XR_ES8388
+#define SPK_I2S     I2S_NUM_0                  /* full duplex with the ES8388 (MCLK pins belong to I2S0) */
+#define MCLK_PIN    CONFIG_XR_I2S_MCLK
+#define DIN_PIN     CONFIG_XR_I2S_DIN
+#elif CONFIG_IDF_TARGET_ESP32
 #define SPK_I2S     I2S_NUM_1
 #else
 #define SPK_I2S     I2S_NUM_0
+#endif
+#ifndef MCLK_PIN
+#define MCLK_PIN    I2S_GPIO_UNUSED
+#define DIN_PIN     I2S_GPIO_UNUSED
 #endif
 #define JITTER      (CONFIG_XR_JITTER_MS / 20) /* frames buffered before a call starts playing */
 #define RING        64                         /* 1.28 s */
@@ -45,6 +56,12 @@ typedef struct {
 
 static QueueHandle_t s_q;
 static i2s_chan_handle_t s_tx;
+static i2s_chan_handle_t s_rx;               /* ES8388 microphone (NULL otherwise) */
+
+i2s_chan_handle_t player_mic_channel(void)
+{
+    return s_rx;
+}
 
 static pitem_t s_ring[RING];
 static unsigned s_head, s_count;               /* s_head = oldest */
@@ -321,7 +338,11 @@ bool player_start(void)
     cc.dma_frame_num = per_desc;
     cc.dma_desc_num = 2 * (FRAME_OUT / per_desc);   /* 40 ms in all (15 KB at 48 kHz: RAM is short on the ESP32) */
     cc.auto_clear = true;
+#if CONFIG_XR_ES8388
+    if (i2s_new_channel(&cc, &s_tx, &s_rx) != ESP_OK) {
+#else
     if (i2s_new_channel(&cc, &s_tx, NULL) != ESP_OK) {
+#endif
         return false;
     }
     i2s_std_config_t sc = {
@@ -329,16 +350,29 @@ bool player_start(void)
         /* 32-bit slots (BCK = 64 x fs): the PCM5102A's PLL locks on BCK with SCK tied low; the MAX98357A takes it too */
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,
+            .mclk = MCLK_PIN,
             .bclk = CONFIG_XR_I2S_BCLK,
             .ws = CONFIG_XR_I2S_WS,
             .dout = CONFIG_XR_I2S_DOUT,
-            .din = I2S_GPIO_UNUSED,
+            .din = DIN_PIN,
         },
     };
-    if (i2s_channel_init_std_mode(s_tx, &sc) != ESP_OK || i2s_channel_enable(s_tx) != ESP_OK) {
+    if (i2s_channel_init_std_mode(s_tx, &sc) != ESP_OK) {
         return false;
     }
+#if CONFIG_XR_ES8388
+    if (i2s_channel_init_std_mode(s_rx, &sc) != ESP_OK || i2s_channel_enable(s_rx) != ESP_OK) {
+        return false;
+    }
+#endif
+    if (i2s_channel_enable(s_tx) != ESP_OK) {
+        return false;
+    }
+#if CONFIG_XR_ES8388
+    if (!es8388_start()) {                     /* registers after MCLK runs */
+        ESP_LOGE(TAG, "ES8388 not found on I2C (SDA %d SCL %d)", CONFIG_XR_I2C_SDA, CONFIG_XR_I2C_SCL);
+    }
+#endif
     ESP_LOGI(TAG, "I2S%d %d Hz 32-bit on BCLK %d WS %d DOUT %d, jitter buffer %d ms", (int)SPK_I2S, RATE, CONFIG_XR_I2S_BCLK,
              CONFIG_XR_I2S_WS, CONFIG_XR_I2S_DOUT, JITTER * 20);
     /* mbelib-neo needs a lot of stack: about 31 KB measured on a plain ESP32 while encoding (run here too, see

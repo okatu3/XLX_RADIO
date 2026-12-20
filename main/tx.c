@@ -10,6 +10,8 @@
 #include "dsp.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_continuous.h"
+#include "driver/i2s_std.h"
+#include "player.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -24,7 +26,17 @@
 
 static const char *TAG = "tx";
 
+#if CONFIG_XR_ES8388
+#define HAVE_TX     (CONFIG_XR_PTT >= 0)      /* microphone through the ES8388 codec (M5Stack Module Audio) */
+#define MIC_RANGE   "-32768..32767"
+#define RAW_LO      (-32768)
+#define RAW_HI      32767
+#else
 #define HAVE_TX     (CONFIG_XR_MIC_ADC >= 0 && CONFIG_XR_PTT >= 0)
+#define MIC_RANGE   "0..4095"
+#define RAW_LO      0
+#define RAW_HI      4095
+#endif
 #define ADC_RATE    24000                     /* asked for; the plain ESP32 cannot sample slower than 20 kHz */
 #define FIR_TAPS    72                        /* anti-alias low-pass before going down to 8 kHz */
 #define RATE_WIN_US 2000000                   /* the real ADC rate is measured over this, continuously */
@@ -308,6 +320,7 @@ bool tx_ptt_pressed(void)
 
 static volatile uint32_t s_ovf;            /* ADC results lost: the task did not read in time */
 
+#if !CONFIG_XR_ES8388
 static bool IRAM_ATTR on_ovf(adc_continuous_handle_t h, const adc_continuous_evt_data_t *e, void *arg)
 {
     (void)h;
@@ -316,9 +329,9 @@ static bool IRAM_ATTR on_ovf(adc_continuous_handle_t h, const adc_continuous_evt
     s_ovf++;
     return false;
 }
+#endif
 
-static uint8_t s_mon_now;
-static unsigned s_chan;                   /* our ADC1 channel */                 /* monitor mode of the current PTT press */
+static uint8_t s_mon_now;                 /* monitor mode of the current PTT press */
 
 static void to_codec(tx_kind_t k, const int16_t *pcm)
 {
@@ -340,16 +353,201 @@ static void to_codec(tx_kind_t k, const int16_t *pcm)
 #define HP_A1 -1.72377617f
 #define HP_A2 0.75754694f
 
+#if !CONFIG_XR_ES8388
+static unsigned s_chan;                   /* our ADC1 channel */
 static float s_fir[FIR_TAPS];
 static float s_hist[2 * FIR_TAPS];
 static int s_hpos;
+#endif
 
+/* Microphone path after the A/D converter: one PTT press, its statistics and the 20 ms frame being filled. */
+static int16_t frame[160];
+static int nframe;
+static bool ptt;                              /* debounced: the pin must stay changed for 3 readings (60 ms) */
+static int ptt_same;
+static bool active, latched;                  /* latched: refused or timed out, wait for PTT release */
+static int64_t t_start;
+/* statistics of one PTT press, printed when it ends */
+static int raw_min = RAW_HI, raw_max = RAW_LO;          /* in A/D converter units */
+static unsigned clipped, wrong_chan, spikes;
+static float hfr[160];
+static float hp2_x1, hp2_x2, hp2_y1, hp2_y2;
+static float gate_g;
+static int gate_hang;
+static unsigned gated, frames;
+static int peak;
+static unsigned lvl_div;
+
+static void on_frame(void)
+{
+    /* ---- one 20 ms frame */
+    /* High-pass at 250 Hz (2nd order Butterworth): hum and rumble under the voice band only make the
+     * AMBE encoder warble. */
+    float en = 0.0f;
+    for (int k = 0; k < 160; ++k) {
+        float xin = (float)frame[k];
+        float yo = HP_B0 * xin + HP_B1 * hp2_x1 + HP_B2 * hp2_x2 - HP_A1 * hp2_y1 - HP_A2 * hp2_y2;
+        hp2_x2 = hp2_x1;
+        hp2_x1 = xin;
+        hp2_y2 = hp2_y1;
+        hp2_y1 = yo;
+        hfr[k] = yo;
+        en += yo * yo;
+    }
+    en /= 160.0f;
+    float fr_db = en < 1.0f ? -90.0f : 10.0f * log10f(en / (32768.0f * 32768.0f));
+    if (++lvl_div >= 5) {
+        lvl_div = 0;
+        status_mic_level(fr_db);
+    }
+    /* Noise gate: between words the encoder turns room noise into squeals, so frames below the
+     * threshold (after 300 ms of hang time) are sent as silence; the gain ramps over one frame. */
+    float g_to = 1.0f;
+    if (s_cfg.gate_db != 0) {
+        if (fr_db >= (float)s_cfg.gate_db) {
+            gate_hang = 15;
+        } else if (gate_hang > 0) {
+            gate_hang--;
+        }
+        g_to = gate_hang > 0 ? 1.0f : 0.0f;
+        if (g_to == 0.0f && gate_g == 0.0f) {
+            gated++;
+        }
+    }
+    for (int k = 0; k < 160; ++k) {
+        float g = gate_g + (g_to - gate_g) * (float)(k + 1) / 160.0f;
+        float v2 = hfr[k] * g;
+        frame[k] = (int16_t)(v2 > 32767.0f ? 32767 : v2 < -32768.0f ? -32768 : lrintf(v2));
+    }
+    gate_g = g_to;
+    frames++;
+    if (active) {
+        rec_frame(frame);
+    }
+
+    bool raw = ptt_raw();
+    ptt_same = raw != ptt ? ptt_same + 1 : 0;
+    if (ptt_same >= 3) {
+        ptt = raw;
+        ptt_same = 0;
+        s_ptt_now = ptt;
+        ESP_LOGI(TAG, "PTT %s", ptt ? "pressed" : "released");
+    }
+    int64_t now = esp_timer_get_time();
+
+    if (!ptt) {
+        latched = false;
+    }
+    if (active) {
+        radio_status_t st;
+        status_get(&st);
+        const char *stop = !ptt ? NULL : s_mon_now ? "" : st.link != LINK_UP ? "LINK LOST"
+                           : (now - t_start) / 1000 > TOT_MS ? "TIME OUT" : "";
+        if (stop && !stop[0]) {
+            to_codec(TXI_VOICE, frame);
+        } else {
+            to_codec(TXI_END, NULL);
+            active = false;
+            if (!s_mon_now) {
+                status_tx_end();
+            }
+            ESP_LOGI(TAG, "mic: input %d..%d of " MIC_RANGE ", peak %.1f dBFS, %u samples clipped, %u stray results, %u spikes removed; "
+                     "noise gate %d dBFS closed %u of %u frames",
+                     raw_min, raw_max, peak ? 20.0 * log10(peak / 32768.0) : -90.0, clipped, wrong_chan,
+                     spikes, s_cfg.gate_db, gated, frames);
+            if (s_mon_now) {
+                ESP_LOGI(TAG, "monitor end");
+            } else if (stop) {
+                latched = true;
+                status_tx_note(stop);
+                ESP_LOGW(TAG, "TX stopped: %s", stop);
+            } else {
+                ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u; mic overflows %u)",
+                         (int)((now - t_start) / 1000000), (unsigned)esp_get_free_heap_size(),
+                         (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_ovf);
+            }
+        }
+    } else if (ptt && !latched) {
+        s_mon_now = (uint8_t)s_monitor;
+        radio_status_t st;
+        status_get(&st);
+        const char *why = !s_mon_now ? tx_refusal() : st.rx_active ? "BUSY" : NULL;
+        raw_min = RAW_HI;
+        raw_max = RAW_LO;
+        clipped = wrong_chan = spikes = gated = frames = 0;
+        gate_g = 0.0f;
+        gate_hang = 0;
+        peak = 0;
+        if (why) {
+            latched = true;
+            status_tx_note(why);
+            ESP_LOGW(TAG, "PTT: cannot transmit (%s)", why);
+        } else {
+            to_codec(TXI_START, NULL);
+            active = true;
+            t_start = now;
+            if (s_mon_now) {
+                ESP_LOGI(TAG, "monitor start (%s): not sent on the air",
+                         s_mon_now == TX_MON_RAW ? "raw microphone" : "through the AMBE codec");
+            } else {
+                status_tx_start();
+                ESP_LOGI(TAG, "TX start (free heap %u, lowest %u)", (unsigned)esp_get_free_heap_size(),
+                         (unsigned)esp_get_minimum_free_heap_size());
+            }
+        }
+    }
+}
+
+/* One sample at 8 kHz, scaled to 16 bits. */
+static void put_sample(float v)
+{
+    if (v > 32767.0f || v < -32768.0f) {
+        clipped++;
+    }
+    int16_t o = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
+    int a = o < 0 ? -o : o;
+    peak = a > peak ? a : peak;
+    frame[nframe++] = o;
+    if (nframe == 160) {
+        nframe = 0;
+        on_frame();
+    }
+}
+
+#if CONFIG_XR_ES8388
+/* ES8388: the codec's own ADC samples at exactly 8 kHz with its decimation filter, so no filtering or
+ * resampling is needed here; left and right (the same microphone) are averaged. */
+static void tx_task_es(void *arg)
+{
+    i2s_chan_handle_t rx = (i2s_chan_handle_t)arg;
+    static int32_t ib[160 * 2];
+    float hp_x = 0.0f, hp_y = 0.0f;
+    for (;;) {
+        size_t got = 0;
+        esp_err_t e = i2s_channel_read(rx, ib, sizeof(ib), &got, pdMS_TO_TICKS(200));
+        if (e != ESP_OK && got == 0) {
+            ESP_LOGW(TAG, "I2S read: %s", esp_err_to_name(e));
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        float gain = powf(10.0f, (float)s_cfg.mic_db / 20.0f);
+        for (size_t i = 0; i + 1 < got / sizeof(int32_t); i += 2) {
+            float x = ((float)ib[i] + (float)ib[i + 1]) * (0.5f / 65536.0f);   /* 16-bit scale */
+            int r = (int)x;
+            raw_min = r < raw_min ? r : raw_min;
+            raw_max = r > raw_max ? r : raw_max;
+            float y = x - hp_x + 0.995f * hp_y;  /* DC blocker */
+            hp_x = x;
+            hp_y = y;
+            put_sample(y * gain);
+        }
+    }
+}
+#else
 static void tx_task(void *arg)
 {
     adc_continuous_handle_t adc = (adc_continuous_handle_t)arg;
     static uint8_t buf[CHUNK * SOC_ADC_DIGI_RESULT_BYTES];
-    static int16_t frame[160];
-    int nframe = 0;
     /* The ADC does not run at exactly the rate asked for (a plain ESP32 gave 19.7 kHz for 24 kHz), so its real
      * rate is measured against esp_timer and the filtered signal is resampled to exactly 8000 samples/s by
      * linear interpolation; otherwise the voice would sound high and fast and the frames would come too slowly. */
@@ -361,21 +559,7 @@ static void tx_task(void *arg)
     int64_t t_win = 0;
     bool measured = false;
     float hp_x = 2048.0f, hp_y = 0.0f;        /* DC blocker state */
-    bool ptt = false;                         /* debounced: the pin must stay changed for 3 readings (60 ms) */
-    int ptt_same = 0;
-    bool active = false, latched = false;     /* latched: refused or timed out, wait for PTT release */
-    int64_t t_start = 0;
-    /* statistics of one PTT press, printed when it ends */
-    int raw_min = 4095, raw_max = 0;
-    unsigned clipped = 0, wrong_chan = 0, spikes = 0;
     int w7[7] = { 2048, 2048, 2048, 2048, 2048, 2048, 2048 };
-    static float hfr[160];
-    float hp2_x1 = 0, hp2_x2 = 0, hp2_y1 = 0, hp2_y2 = 0;
-    float gate_g = 0.0f;
-    int gate_hang = 0;
-    unsigned gated = 0, frames = 0;
-    int peak = 0;
-    unsigned lvl_div = 0;
 
     for (;;) {
         uint32_t got = 0;
@@ -473,137 +657,11 @@ static void tx_task(void *arg)
             acc -= step;                      /* the output instant lies acc input samples before this one */
             float v = (f + (f_prev - f) * acc) * gain;
             f_prev = f;
-            if (v > 32767.0f || v < -32768.0f) {
-                clipped++;
-            }
-            int16_t o = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : lrintf(v));
-            int a = o < 0 ? -o : o;
-            peak = a > peak ? a : peak;
-            frame[nframe++] = o;
-            if (nframe < 160) {
-                continue;
-            }
-            nframe = 0;
-
-            /* ---- one 20 ms frame */
-            /* High-pass at 250 Hz (2nd order Butterworth): hum and rumble under the voice band only make the
-             * AMBE encoder warble. */
-            float en = 0.0f;
-            for (int k = 0; k < 160; ++k) {
-                float xin = (float)frame[k];
-                float yo = HP_B0 * xin + HP_B1 * hp2_x1 + HP_B2 * hp2_x2 - HP_A1 * hp2_y1 - HP_A2 * hp2_y2;
-                hp2_x2 = hp2_x1;
-                hp2_x1 = xin;
-                hp2_y2 = hp2_y1;
-                hp2_y1 = yo;
-                hfr[k] = yo;
-                en += yo * yo;
-            }
-            en /= 160.0f;
-            float fr_db = en < 1.0f ? -90.0f : 10.0f * log10f(en / (32768.0f * 32768.0f));
-            if (++lvl_div >= 5) {
-                lvl_div = 0;
-                status_mic_level(fr_db);
-            }
-            /* Noise gate: between words the encoder turns room noise into squeals, so frames below the
-             * threshold (after 300 ms of hang time) are sent as silence; the gain ramps over one frame. */
-            float g_to = 1.0f;
-            if (s_cfg.gate_db != 0) {
-                if (fr_db >= (float)s_cfg.gate_db) {
-                    gate_hang = 15;
-                } else if (gate_hang > 0) {
-                    gate_hang--;
-                }
-                g_to = gate_hang > 0 ? 1.0f : 0.0f;
-                if (g_to == 0.0f && gate_g == 0.0f) {
-                    gated++;
-                }
-            }
-            for (int k = 0; k < 160; ++k) {
-                float g = gate_g + (g_to - gate_g) * (float)(k + 1) / 160.0f;
-                float v2 = hfr[k] * g;
-                frame[k] = (int16_t)(v2 > 32767.0f ? 32767 : v2 < -32768.0f ? -32768 : lrintf(v2));
-            }
-            gate_g = g_to;
-            frames++;
-            if (active) {
-                rec_frame(frame);
-            }
-
-            bool raw = ptt_raw();
-            ptt_same = raw != ptt ? ptt_same + 1 : 0;
-            if (ptt_same >= 3) {
-                ptt = raw;
-                ptt_same = 0;
-                s_ptt_now = ptt;
-                ESP_LOGI(TAG, "PTT %s", ptt ? "pressed" : "released");
-            }
-            int64_t now = esp_timer_get_time();
-
-            if (!ptt) {
-                latched = false;
-            }
-            if (active) {
-                radio_status_t st;
-                status_get(&st);
-                const char *stop = !ptt ? NULL : s_mon_now ? "" : st.link != LINK_UP ? "LINK LOST"
-                                   : (now - t_start) / 1000 > TOT_MS ? "TIME OUT" : "";
-                if (stop && !stop[0]) {
-                    to_codec(TXI_VOICE, frame);
-                } else {
-                    to_codec(TXI_END, NULL);
-                    active = false;
-                    if (!s_mon_now) {
-                        status_tx_end();
-                    }
-                    ESP_LOGI(TAG, "mic: ADC %d..%d of 0..4095, peak %.1f dBFS, %u samples clipped, %u stray results, %u spikes removed; "
-                             "noise gate %d dBFS closed %u of %u frames",
-                             raw_min, raw_max, peak ? 20.0 * log10(peak / 32768.0) : -90.0, clipped, wrong_chan,
-                             spikes, s_cfg.gate_db, gated, frames);
-                    if (s_mon_now) {
-                        ESP_LOGI(TAG, "monitor end");
-                    } else if (stop) {
-                        latched = true;
-                        status_tx_note(stop);
-                        ESP_LOGW(TAG, "TX stopped: %s", stop);
-                    } else {
-                        ESP_LOGI(TAG, "TX end (%d s; free heap %u, lowest %u; mic overflows %u)",
-                                 (int)((now - t_start) / 1000000), (unsigned)esp_get_free_heap_size(),
-                                 (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_ovf);
-                    }
-                }
-            } else if (ptt && !latched) {
-                s_mon_now = (uint8_t)s_monitor;
-                radio_status_t st;
-                status_get(&st);
-                const char *why = !s_mon_now ? tx_refusal() : st.rx_active ? "BUSY" : NULL;
-                raw_min = 4095;
-                raw_max = 0;
-                clipped = wrong_chan = spikes = gated = frames = 0;
-                gate_g = 0.0f;
-                gate_hang = 0;
-                peak = 0;
-                if (why) {
-                    latched = true;
-                    status_tx_note(why);
-                    ESP_LOGW(TAG, "PTT: cannot transmit (%s)", why);
-                } else {
-                    to_codec(TXI_START, NULL);
-                    active = true;
-                    t_start = now;
-                    if (s_mon_now) {
-                        ESP_LOGI(TAG, "monitor start (%s): not sent on the air",
-                                 s_mon_now == TX_MON_RAW ? "raw microphone" : "through the AMBE codec");
-                    } else {
-                        status_tx_start();
-                        ESP_LOGI(TAG, "TX start (free heap %u, lowest %u)", (unsigned)esp_get_free_heap_size(),
-                                 (unsigned)esp_get_minimum_free_heap_size());
-                    }
-                }
-            }
+            put_sample(v);
         }
     }
 }
+#endif /* CONFIG_XR_ES8388 */
 #endif
 
 bool tx_start(void)
@@ -622,6 +680,15 @@ bool tx_start(void)
     };
     gpio_config(&g);
 
+#if CONFIG_XR_ES8388
+    i2s_chan_handle_t rx = player_mic_channel();
+    if (!rx) {
+        ESP_LOGE(TAG, "no I2S input from the ES8388: no microphone");
+        return false;
+    }
+    ESP_LOGI(TAG, "microphone through the ES8388 at 8000 Hz, PTT on GPIO %d (to GND = transmit)", CONFIG_XR_PTT);
+    return xTaskCreatePinnedToCore(tx_task_es, "tx", 6144, rx, 9, NULL, 1) == pdPASS;
+#else
     adc_unit_t unit;
     adc_channel_t chan;
     if (adc_continuous_io_to_channel(CONFIG_XR_MIC_ADC, &unit, &chan) != ESP_OK || unit != ADC_UNIT_1) {
@@ -661,6 +728,7 @@ bool tx_start(void)
              (int)chan, CONFIG_XR_PTT);
     /* the AMBE encoder needs a large stack; below the player so the speaker is never starved */
     return xTaskCreatePinnedToCore(tx_task, "tx", 6144, adc, 9, NULL, 1) == pdPASS;
+#endif
 #else
     return true;
 #endif

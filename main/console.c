@@ -17,6 +17,9 @@
 #include "status.h"
 #include "echo_check.h"
 #include "tx.h"
+#if CONFIG_XR_ES8388
+#include "es8388.h"
+#endif
 #include "wifi_net.h"
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -294,6 +297,10 @@ static void help(void)
         "  micrec | micdump              record 1.2 s of the microphone at the next PTT / print it (base64)\n"
         "  echodump                      AMBE frames of the last transmission and its echo, in hex\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
+#if CONFIG_XR_ES8388
+        "  esmic jack | headset          ES8388 microphone: MIC/LINE jack or the headset (TRRS) mic (not saved)\n"
+        "  esgain <0..8>                 ES8388 microphone preamp, 3 dB steps (8 = +24 dB, the default; not saved)\n"
+#endif
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
         "  beep                          1 kHz test tone for 1 s (check the speaker wiring)\n"
@@ -735,6 +742,20 @@ static void execute(char *line)
             }
         }
         tx_set_message(m) ? outf("message \"%s\"\n", m) : out("ERR: save failed\n");
+#if CONFIG_XR_ES8388
+    } else if (!strcmp(cmd, "esmic") && argc == 2 && (!strcmp(argv[1], "jack") || !strcmp(argv[1], "headset"))) {
+        bool hs = !strcmp(argv[1], "headset");
+        es8388_set_mic(hs ? ES_MIC_HEADSET : ES_MIC_JACK) ? outf("microphone: %s\n", argv[1]) : out("ERR: no answer\n");
+    } else if (!strcmp(cmd, "esgain") && argc <= 2) {
+        if (argc == 2) {
+            int g = atoi(argv[1]);
+            if (!es8388_set_mic_gain(g)) {
+                out("ERR: esgain 0..8\n");
+            }
+        }
+        outf("ES8388 mic preamp %d = +%d dB%s\n", es8388_mic_gain(), es8388_mic_gain() * 3,
+             es8388_present() ? "" : " (ES8388 not found)");
+#endif
     } else if (!strcmp(cmd, "beep")) {
         player_push_beep();
     } else if (!strcmp(cmd, "crash")) {

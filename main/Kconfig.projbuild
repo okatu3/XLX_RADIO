@@ -24,6 +24,13 @@ menu "XLX radio"
             default "xrf076.xreflector-jp.org"
     endmenu
 
+    config XR_ES8388
+        bool "Audio through an ES8388 codec (M5Stack Module Audio): microphone in, headphone out"
+        default n
+        help
+            The ES8388 does both directions over one full-duplex I2S port at 8 kHz (MCLK = 2.048 MHz) and is set
+            up over the OLED's I2C bus. The ESP32's own ADC is then not used for the microphone.
+
     menu "Pins"
         comment "Defaults: ESP32-S3 SuperMini header (GPIO 1-13); plain ESP32 (DevKit / WROOM-32) has its own set"
         config XR_I2S_BCLK
@@ -38,8 +45,19 @@ menu "XLX radio"
             int "I2S data out (MAX98357A DIN / PCM5102A DIN)"
             default 27 if IDF_TARGET_ESP32
             default 7
+        config XR_I2S_MCLK
+            int "I2S MCLK to the ES8388 (plain ESP32: only GPIO 0, 1 or 3)"
+            depends on XR_ES8388
+            default 0 if IDF_TARGET_ESP32
+            default 14
+        config XR_I2S_DIN
+            int "I2S data in from the ES8388 ADC"
+            depends on XR_ES8388
+            default 34 if IDF_TARGET_ESP32
+            default 15
         config XR_AMP_SD
             int "Amplifier shutdown / DAC mute pin (MAX98357A SD / PCM5102A XSMT), -1 = not used"
+            default -1 if XR_ES8388
             default 13
             help
                 Driven high while a call is playing and low after a few idle seconds, so the amplifier does not
@@ -86,6 +104,7 @@ menu "XLX radio"
 
     config XR_SAMPLE_RATE
         int "I2S sample rate (8000, 16000, 24000, 32000 or 48000)"
+        default 8000 if XR_ES8388
         default 24000 if IDF_TARGET_ESP32
         default 48000
         help

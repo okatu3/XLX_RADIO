@@ -3,11 +3,12 @@
 #include <string.h>
 
 #include "driver/i2c.h"
+#include "i2c_bus.h"
 #include "esp_log.h"
 
 static const char *TAG = "oled";
 
-#define PORT   I2C_NUM_0
+#define PORT   I2C_BUS_PORT
 #define W      128
 #define H      64
 
@@ -55,15 +56,9 @@ bool oled_init(int sda, int scl)
     if (sda < 0 || scl < 0) {
         return false;
     }
-    i2c_config_t ic = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = sda,
-        .scl_io_num = scl,
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master.clk_speed = 400000,
-    };
-    if (i2c_param_config(PORT, &ic) != ESP_OK || i2c_driver_install(PORT, I2C_MODE_MASTER, 0, 0, 0) != ESP_OK) {
+    (void)sda;
+    (void)scl;
+    if (!i2c_bus_init()) {             /* shared with the ES8388 codec (i2c_bus.c) */
         return false;
     }
     static const uint8_t init[] = {

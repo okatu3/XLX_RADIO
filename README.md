@@ -69,6 +69,24 @@ ESP32-S3 には D/A が内蔵されていないので、音は I2S の D/A 基�
 * 通常の ESP32 では、GPIO 6〜11 はフラッシュ用、0・2・5・12・15 は起動の設定に使うので避けています。
   マイクの ADC が I2S0 を使うため、スピーカーの I2S は I2S1 で出します（設定は要りません）。
 
+### ES8388 版（M5Stack Module Audio：マイクもヘッドホンもコーデックで）
+ESP32 内蔵 ADC の雑音を避けるための試験版です。ビルドは `"SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.simple;sdkconfig.es8388"`。
+I2S は 8 kHz の全二重、ES8388 の設定は OLED と同じ I2C で行います。Module Audio の S1 スイッチは A 側にします。
+
+| 信号 | Module Audio（M5-Bus のピン番号） | 通常の ESP32 |
+|---|---|---|
+| 3.3V / GND | 12 / 1 | 3V3 / GND |
+| SDA / SCL | 17 / 18 | GPIO 21 / 22（OLED と共用） |
+| MCLK | 24 | **GPIO 0**（ESP32 で MCLK を出せるのは 0・1・3 だけ） |
+| BCLK | 22 | GPIO 26 |
+| LRCK | 21 | GPIO 25 |
+| I2S_OUT（ESP32 → ヘッドホン） | 23 | GPIO 27 |
+| I2S_IN（マイク → ESP32） | 26 | GPIO 34 |
+| PTT | — | GPIO 4 と GND |
+
+音はモジュールのヘッドホン端子から。マイクは MIC/LINE 端子（`esmic jack`、既定）か 4 極ヘッドセット（`esmic headset`）。
+マイクの前段の増幅は `esgain 0〜8`（3 dB 刻み、既定 8 = +24 dB。保存はされません）、あとは今までどおり `mic` と `micgate`。
+
 ## 2 つの版：SIMPLE と SCAN
 同じソースから 2 つのファームウェアを作ります。違いはスキャン機能があるかどうかだけです。
 
