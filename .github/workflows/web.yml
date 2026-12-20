@@ -24,7 +24,7 @@ jobs:
     container: espressif/idf:v5.1.6
     steps:
       - uses: actions/checkout@v4
-      - name: Build SIMPLE and SCAN
+      - name: Build SIMPLE and SCAN for ESP32-S3 and plain ESP32
         shell: bash
         run: |
           . $IDF_PATH/export.sh
@@ -32,6 +32,9 @@ jobs:
           for e in simple scan; do
             idf.py -B build_$e -D SDKCONFIG=build_$e/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.$e" build
             (cd build_$e && esptool.py --chip esp32s3 merge_bin -o ../web/firmware/xlx_radio_$e.bin @flash_args)
+            idf.py -B build_${e}_esp32 -D IDF_TARGET=esp32 -D SDKCONFIG=build_${e}_esp32/sdkconfig \
+                   -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.$e" build
+            (cd build_${e}_esp32 && esptool.py --chip esp32 merge_bin -o ../web/firmware/xlx_radio_${e}_esp32.bin @flash_args)
           done
           python3 tools/make_pages.py "$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
           rm web/page.tmpl.html

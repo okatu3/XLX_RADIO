@@ -153,9 +153,10 @@ mbe_analysis_span(const struct mbe_analysis_state* state, int length, int offset
 #define MBE_ANALYSIS_NOISE_MARGIN 4.0f
 #define MBE_ANALYSIS_NOISE_FIT    0.3f
 
+extern int mbe_xr_nonoise;
 static inline int
 mbe_analysis_noise_dominated(float energy, float noise, float noise_error) {
-    return noise > 0.0f && energy < MBE_ANALYSIS_NOISE_MARGIN * noise && noise_error < MBE_ANALYSIS_NOISE_FIT * energy;
+    return !mbe_xr_nonoise && noise > 0.0f && energy < MBE_ANALYSIS_NOISE_MARGIN * noise && noise_error < MBE_ANALYSIS_NOISE_FIT * energy;
 }
 
 /* Record the transmitted voicing for hysteresis. */

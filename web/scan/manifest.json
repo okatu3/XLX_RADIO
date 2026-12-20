@@ -11,6 +11,15 @@
           "offset": 0
         }
       ]
+    },
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "../firmware/xlx_radio_scan_esp32.bin",
+          "offset": 0
+        }
+      ]
     }
   ]
 }

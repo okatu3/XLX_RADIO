@@ -1,4 +1,5 @@
 #include "console.h"
+#include "crashinfo.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -8,11 +9,19 @@
 #include "cfg_parse.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "player.h"
 #include "sdkconfig.h"
 #include "status.h"
+#include "echo_check.h"
+#include "tx.h"
+#include "driver/gpio.h"
+#include "i2c_bus.h"
+#if CONFIG_XR_ES8388
+#include "es8388.h"
+#endif
 #include "wifi_net.h"
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -157,6 +166,12 @@ static void show(void)
     char ip[16], mask[16], gw[16], dns[16];
     outf("Edition   : %s\n", XR_EDITION);
     outf("Wi-Fi     : SSID \"%s\"  password %s\n", c.net.ssid, c.net.pass[0] ? "(set)" : "(none)");
+    wifi2_cfg_t w2;
+    if (wifi2_load(&w2) && w2.ssid[0]) {
+        outf("Wi-Fi 2   : SSID \"%s\"  password %s  (backup, DHCP)\n", w2.ssid, w2.pass[0] ? "(set)" : "(none)");
+    } else {
+        out("Wi-Fi 2   : (none:  wifi2 <SSID> <password>)\n");
+    }
     if (c.net.dhcp) {
         out("IP        : DHCP\n");
     } else {
@@ -174,6 +189,33 @@ static void show(void)
     outf("Reflector : %s %c  host %s  %s port %u\n", c.reflector, c.module, c.host,
          c.proto == REFL_DCS ? "DCS" : "DExtra", (unsigned)radio_cfg_port(&c));
     outf("Volume    : %d / %d%s\n", c.volume, VOLUME_MAX, status_muted() ? "  (muted)" : "");
+    if (tx_available()) {
+        char msg[21];
+        tx_get_message(msg);
+        outf("Transmit  : mic GPIO %d, PTT GPIO %d to GND; mic gain %+d dB; noise gate %d dBFS (0 = off); "
+             "message \"%s\"%s\n", CONFIG_XR_MIC_ADC, CONFIG_XR_PTT, tx_mic_db(), tx_gate_db(), msg,
+             radio_cfg_is_nocall(c.callsign) ? "  (off: NOCALL)" : "");
+    } else {
+        out("Transmit  : not in this build (no microphone / PTT pin)\n");
+    }
+}
+
+static void mic_test(void)
+{
+    out("microphone level for 10 s (speak normally; aim for about -20 dBFS, peaks below -6):\n");
+    for (int i = 0; i < 20; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        radio_status_t st;
+        status_get(&st);
+        float db = st.mic_dbfs < -60.0f ? -60.0f : st.mic_dbfs;
+        char bar[41];
+        int n = (int)((db + 60.0f) * 40.0f / 60.0f);
+        for (int k = 0; k < 40; ++k) {
+            bar[k] = k < n ? '#' : '.';
+        }
+        bar[40] = '\0';
+        outf("%6.1f dBFS |%s|\n", (double)st.mic_dbfs, bar);
+    }
 }
 
 static void status(void)
@@ -202,9 +244,19 @@ static void status(void)
     if (st.last_my[0]) {
         outf("Last heard: %s\n", st.last_my);
     }
+    if (tx_available()) {
+        outf("PTT       : %s   mic level %.1f dBFS\n", tx_ptt_pressed() ? "PRESSED (GPIO to GND)" : "released",
+             (double)st.mic_dbfs);
+    }
+    if (st.tx_active) {
+        outf("TRANSMITTING %d s\n", (int)((esp_timer_get_time() - st.tx_start_us) / 1000000));
+    } else if (st.tx_note[0]) {
+        outf("Last PTT  : could not transmit (%s)\n", st.tx_note);
+    }
     outf("Edition   : %s\n", XR_EDITION);
-    outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u\n", (unsigned)st.calls,
-         (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size());
+    outf("Calls %u   lost frames %u   buffer underruns %u   free heap %u (lowest %u)\n", (unsigned)st.calls,
+         (unsigned)st.lost_frames, (unsigned)st.underruns, (unsigned)esp_get_free_heap_size(),
+         (unsigned)esp_get_minimum_free_heap_size());
 }
 
 static void help(void)
@@ -213,11 +265,13 @@ static void help(void)
         "  show                          settings\n"
         "  status                        Wi-Fi, link, what is being received\n"
         "  wifi <SSID> [password]        Wi-Fi network (use \"quotes\" for spaces); reboot to apply\n"
+        "  wifi2 <SSID> [password]       backup network (DHCP), used when the first cannot be reached\n"
+        "  wifi2 -                       no backup network; reboot to apply\n"
         "  ip dhcp                       get the address by DHCP (default); reboot to apply\n"
         "  ip <addr> <mask> <gw> [dns]   static address; reboot to apply\n"
         "  wifiscan                      list Wi-Fi networks\n"
-        "  call <CALLSIGN>               your callsign for the link\n"
-        "  call NOCALL                   no callsign: listen only (default)\n"
+        "  call <CALLSIGN> [A..Z]        your callsign for the link, and our module letter (default D)\n"
+        "  call NOCALL                   no callsign: listen only (default; PTT does nothing)\n"
         "  refl <NAME> <MODULE> [HOST] [dextra|dcs] [port]\n"
         "                                reflector; HOST = IP address or DNS name, e.g.\n"
         "                                  refl XRF076 B xrf076.xreflector-jp.org\n"
@@ -237,9 +291,27 @@ static void help(void)
         "  scan dwell <ms>               time on each quiet channel (300..10000, default 1000)\n"
         "  scan hang <s>                 stay after a call ended (0..600, default 5)\n"
 #endif
+        "  mic                           microphone gain and a 10 s level meter\n"
+        "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  micproc 1 | 0                 1 = dstar_pc processing (noise reduction, EQ, AGC; default), 0 = plain gate\n"
+        "  micvoice <0..3>               encoder voicing: higher = smoother vowels, less rasp (0 = original, default 2)\n"
+        "  micos 1 | 2 | 4               ADC oversampling (default 4: less ADC noise; takes effect after reboot)\n"
+        "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
+        "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
+        "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
+        "  micrec | micdump              record 1.2 s of the microphone at the next PTT / print it (base64)\n"
+        "  echodump [on|off]             record our transmission and its echo (off by default) / print them in hex\n"
+        "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
+        "  i2cscan                       list the I2C devices that answer (OLED, ES8388, ...)\n"
+#if CONFIG_XR_ES8388
+        "  esmic jack | headset          ES8388 microphone: MIC/LINE jack or the headset (TRRS) mic (not saved)\n"
+        "  esinit                        set up the ES8388 again (after fixing the wiring)\n"
+        "  esgain <0..8>                 ES8388 microphone preamp, 3 dB steps (8 = +24 dB, the default; not saved)\n"
+#endif
         "  vol <0..20>                   volume (14 = 0 dB)\n"
         "  mute | unmute\n"
         "  beep                          1 kHz test tone for 1 s (check the speaker wiring)\n"
+        "  crash | crash clear           what made the radio restart last time / forget it\n"
         "  reboot\n"
         "  factory                       erase all settings and reboot\n");
 }
@@ -461,6 +533,21 @@ static void execute(char *line)
         snprintf(c.net.ssid, sizeof(c.net.ssid), "%s", argv[1]);
         snprintf(c.net.pass, sizeof(c.net.pass), "%s", pass);
         cfg_set(&c, true) ? out("saved. Type 'reboot' to connect.\n") : out("ERR: save failed\n");
+    } else if (!strcmp(cmd, "wifi2") && (argc == 2 || argc == 3)) {
+        wifi2_cfg_t w;
+        memset(&w, 0, sizeof(w));
+        if (argc == 2 && !strcmp(argv[1], "-")) {
+            wifi2_save(&w) ? out("backup network removed. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
+            return;
+        }
+        const char *pass = argc == 3 ? argv[2] : "";
+        if (!cfg_valid_ssid(argv[1]) || !cfg_valid_pass(pass)) {
+            out("ERR: SSID 1..32 bytes, password empty (open network) or 8..64 characters\n");
+            return;
+        }
+        snprintf(w.ssid, sizeof(w.ssid), "%s", argv[1]);
+        snprintf(w.pass, sizeof(w.pass), "%s", pass);
+        wifi2_save(&w) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "ip") && argc == 2 && !strcmp(argv[1], "dhcp")) {
         c.net.dhcp = true;
         cfg_set(&c, true) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
@@ -482,14 +569,22 @@ static void execute(char *line)
         c.net.gw = gw;
         c.net.dns = argc == 5 ? dns : gw;
         cfg_set(&c, true) ? out("saved. Type 'reboot' to apply.\n") : out("ERR: save failed\n");
-    } else if (!strcmp(cmd, "call") && argc == 2) {
+    } else if (!strcmp(cmd, "call") && (argc == 2 || argc == 3)) {
         upcase(argv[1]);
         if (!radio_cfg_valid_callsign(argv[1])) {
             out("ERR: callsign 3..8 letters and digits, e.g.  call JA1ABC  (or  call NOCALL  to listen without one)\n");
             return;
         }
+        if (argc == 3) {
+            upcase(argv[2]);
+            if (strlen(argv[2]) != 1 || !isalpha((unsigned char)argv[2][0])) {
+                out("ERR: our module (suffix) is one letter A..Z, e.g.  call JA1ABC G\n");
+                return;
+            }
+            c.mymod = argv[2][0];
+        }
         snprintf(c.callsign, sizeof(c.callsign), "%s", argv[1]);
-        cfg_set(&c, true) ? outf("saved: %s. Linking.\n", c.callsign) : out("ERR: save failed\n");
+        cfg_set(&c, true) ? outf("saved: %s %c. Linking.\n", c.callsign, c.mymod) : out("ERR: save failed\n");
     } else if (!strcmp(cmd, "refl") && argc >= 3 && argc <= 6) {
         upcase(argv[1]);
         upcase(argv[2]);
@@ -574,8 +669,148 @@ static void execute(char *line)
         status_set_muted(true);
     } else if (!strcmp(cmd, "unmute")) {
         status_set_muted(false);
+    } else if (!strcmp(cmd, "mic") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+        } else if (argc == 2) {
+            char *end;
+            long v = strtol(argv[1], &end, 10);
+            if (*end || v < TX_MIC_DB_MIN || v > TX_MIC_DB_MAX) {
+                outf("ERR: mic gain %d..%d dB\n", TX_MIC_DB_MIN, TX_MIC_DB_MAX);
+                return;
+            }
+            tx_set_mic_db((int)v) ? outf("mic gain %+ld dB\n", v) : out("ERR: save failed\n");
+        } else {
+            outf("mic gain %+d dB\n", tx_mic_db());
+            mic_test();
+        }
+    } else if (!strcmp(cmd, "micrec")) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+        } else {
+            tx_rec_arm() ? out("hold PTT and speak (mictest raw/codec works too); then type  micdump\n")
+                         : out("ERR: no memory\n");
+        }
+    } else if (!strcmp(cmd, "micdump")) {
+        tx_rec_dump(out);
+    } else if (!strcmp(cmd, "echodump") && argc == 2 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "off"))) {
+        echo_enable(!strcmp(argv[1], "on"));
+        outf("echo recording %s\n", echo_enabled() ? "on (the next transmission and its echo)" : "off");
+    } else if (!strcmp(cmd, "echodump")) {
+        echo_dump(out);
+    } else if (!strcmp(cmd, "micproc") && argc <= 2) {
+        if (argc == 2 && (!isdigit((unsigned char)argv[1][0]) || !tx_set_mic_proc(atoi(argv[1])))) {
+            out("ERR: micproc 1 or 0\n");
+        } else {
+            outf("microphone processing %s\n", tx_mic_proc() ? "1 (noise reduction, EQ, AGC)" : "0 (high-pass + micgate)");
+        }
+    } else if (!strcmp(cmd, "micvoice") && argc <= 2) {
+        if (argc == 2 && (!isdigit((unsigned char)argv[1][0]) || !tx_set_mic_voice(atoi(argv[1])))) {
+            out("ERR: micvoice 0..3\n");
+        } else {
+            outf("encoder voicing level %d\n", tx_mic_voice());
+        }
+    } else if (!strcmp(cmd, "micos") && argc <= 2) {
+        if (argc == 2 && !tx_set_mic_os(atoi(argv[1]))) {
+            out("ERR: micos 1, 2 or 4\n");
+        } else {
+            outf("ADC oversampling x%d now%s\n", tx_mic_os(), argc == 2 ? "; the new value works after 'reboot'" : "");
+        }
+    } else if (!strcmp(cmd, "micgate") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+            return;
+        }
+        if (argc == 2) {
+            long v = 0;
+            if (strcmp(argv[1], "off")) {
+                char *end;
+                v = strtol(argv[1], &end, 10);
+                if (*end || v < TX_GATE_DB_MIN || v > TX_GATE_DB_MAX) {
+                    outf("ERR: micgate %d..%d (dBFS) or off\n", TX_GATE_DB_MIN, TX_GATE_DB_MAX);
+                    return;
+                }
+            }
+            if (!tx_set_gate_db((int)v)) {
+                out("ERR: save failed\n");
+                return;
+            }
+        }
+        tx_gate_db() ? outf("noise gate %d dBFS\n", tx_gate_db()) : out("noise gate off\n");
+    } else if (!strcmp(cmd, "mictest") && argc <= 2) {
+        if (!tx_available()) {
+            out("this build has no microphone input\n");
+            return;
+        }
+        if (argc == 2) {
+            if (!strcmp(argv[1], "raw")) {
+                tx_set_monitor(TX_MON_RAW);
+            } else if (!strcmp(argv[1], "codec")) {
+                tx_set_monitor(TX_MON_CODEC);
+            } else if (!strcmp(argv[1], "off")) {
+                tx_set_monitor(TX_MON_OFF);
+            } else {
+                out("ERR: mictest raw | codec | off\n");
+                return;
+            }
+        }
+        static const char *const names[] = { "off (PTT transmits)", "raw: PTT plays the microphone here, nothing is sent",
+                                              "codec: PTT plays the microphone through the AMBE codec here, nothing is sent" };
+        outf("mictest %s\n", names[tx_monitor()]);
+    } else if (!strcmp(cmd, "txmsg") && argc == 2) {
+        const char *m = strcmp(argv[1], "-") ? argv[1] : "";
+        if (strlen(m) > 20) {
+            out("ERR: at most 20 characters (use \"quotes\" for spaces)\n");
+            return;
+        }
+        for (const char *q = m; *q; ++q) {
+            if (*q < 0x20 || *q > 0x7E) {
+                out("ERR: letters, digits and signs only\n");
+                return;
+            }
+        }
+        tx_set_message(m) ? outf("message \"%s\"\n", m) : out("ERR: save failed\n");
+#if CONFIG_XR_ES8388
+    } else if (!strcmp(cmd, "esmic") && argc == 2 && (!strcmp(argv[1], "jack") || !strcmp(argv[1], "headset"))) {
+        bool hs = !strcmp(argv[1], "headset");
+        es8388_set_mic(hs ? ES_MIC_HEADSET : ES_MIC_JACK) ? outf("microphone: %s\n", argv[1]) : out("ERR: no answer\n");
+    } else if (!strcmp(cmd, "esgain") && argc <= 2) {
+        if (argc == 2) {
+            int g = atoi(argv[1]);
+            if (!es8388_set_mic_gain(g)) {
+                out("ERR: esgain 0..8\n");
+            }
+        }
+        outf("ES8388 mic preamp %d = +%d dB%s\n", es8388_mic_gain(), es8388_mic_gain() * 3,
+             es8388_present() ? "" : " (ES8388 not found)");
+#endif
+    } else if (!strcmp(cmd, "i2cscan")) {
+        uint8_t f[16];
+        int n = i2c_bus_scan(f, 16);
+        outf("SDA GPIO %d = %d, SCL GPIO %d = %d (1 = idle high, 0 = stuck low: wiring or power)\n", CONFIG_XR_I2C_SDA,
+             gpio_get_level(CONFIG_XR_I2C_SDA), CONFIG_XR_I2C_SCL, gpio_get_level(CONFIG_XR_I2C_SCL));
+        if (n < 0) {
+            out("ERR: no I2C bus\n");
+        } else {
+            for (int i = 0; i < n; ++i) {
+                outf("  0x%02x%s\n", f[i], f[i] == 0x10 ? " ES8388" : f[i] == 0x33 ? " Module Audio controller"
+                                          : f[i] == 0x3c || f[i] == 0x3d ? " OLED" : "");
+            }
+            outf("%d device(s)\n", n);
+        }
+#if CONFIG_XR_ES8388
+    } else if (!strcmp(cmd, "esinit")) {
+        es8388_start() ? out("ES8388 ready\n") : out("ERR: ES8388 does not answer (try i2cscan)\n");
+#endif
     } else if (!strcmp(cmd, "beep")) {
         player_push_beep();
+    } else if (!strcmp(cmd, "crash")) {
+        if (argc == 2 && !strcasecmp(argv[1], "clear")) {
+            crashinfo_clear();
+            out("crash record erased\n");
+        } else {
+            crashinfo_print(out);
+        }
     } else if (!strcmp(cmd, "reboot")) {
         out("rebooting\n");
         vTaskDelay(pdMS_TO_TICKS(200));
@@ -595,7 +830,7 @@ static void console_task(void *arg)
     (void)arg;
     static char line[160];
     vTaskDelay(pdMS_TO_TICKS(500));
-    out("\n=== XLX radio " XR_EDITION " (D-STAR reflector receiver) ===  type 'help'\n");
+    out("\n=== XLX radio " XR_EDITION " (D-STAR reflector radio) ===  type 'help'\n");
     radio_cfg_t c;
     cfg_get(&c);
     if (!c.net.ssid[0]) {

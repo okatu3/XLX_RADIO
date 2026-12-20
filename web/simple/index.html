@@ -48,7 +48,7 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
 
 <section>
 <h2><span class="num">1</span>USB ケーブルでつなぐ</h2>
-<p>ラジオ（ESP32-S3）とパソコンを、USB-C のケーブルでつなぎます。充電専用のケーブルでは書き込めません。データ通信のできるケーブルを使ってください。</p>
+<p>ラジオ（ESP32-S3 または ESP32）とパソコンを、USB のケーブルでつなぎます。充電専用のケーブルでは書き込めません。データ通信のできるケーブルを使ってください。</p>
 </section>
 
 <section>
@@ -63,7 +63,7 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
 </div>
 <p><b>ボタンを押したあとの手順</b>（画面は英語で出ます）</p>
 <ol>
-  <li>小さな窓が開くので、一覧から <b>USB JTAG/serial debug unit</b>（または「ESP32-S3」「COM○」）を選び、<b>「接続」</b>を押します。</li>
+  <li>小さな窓が開くので、一覧から <b>USB JTAG/serial debug unit</b>（または「ESP32-S3」「USB-SERIAL CH340」「CP210x」「COM○」）を選び、<b>「接続」</b>を押します。</li>
   <li><b>INSTALL XLX RADIO SIMPLE</b> を押します。</li>
   <li>初めて書き込むときは <b>Erase device</b> にチェックを入れて、<b>NEXT</b> を押します。</li>
   <li><b>INSTALL</b> を押すと書き込みが始まります。1〜2 分ほどかかります。終わるまでケーブルを抜かないでください。</li>
@@ -86,9 +86,17 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
 <label for="pass">Wi-Fi のパスワード</label>
 <input id="pass" type="password" autocomplete="off">
 <p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="showpass" style="width:auto;transform:scale(1.4);margin-right:8px">パスワードを表示する</label></p>
+<details>
+  <summary>2 つ目の Wi-Fi（予備、なくてもよい）</summary>
+  <label for="ssid2">2 つ目の Wi-Fi の名前（SSID）</label>
+  <input id="ssid2" autocomplete="off" placeholder="例：スマホのテザリング">
+  <label for="pass2">2 つ目の Wi-Fi のパスワード</label>
+  <input id="pass2" type="password" autocomplete="off">
+  <p class="hint">1 つ目の Wi-Fi につながらないとき（切れたとき）、自動でこちらに切り替えます。</p>
+</details>
 <label for="call">あなたのコールサイン</label>
 <input id="call" autocomplete="off" placeholder="例：JA1ABC" style="text-transform:uppercase">
-<p class="hint">リフレクターにつなぐときの名乗りに使います。受信だけで、送信はしません。</p>
+<p class="hint">リフレクターにつなぐときの名乗りに使います。マイクと PTT ボタンをつないだときは、送信にも使います。</p>
 <p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="nocall" style="width:auto;transform:scale(1.4);margin-right:8px">コールサインを持っていない（聞くだけ）</label><br>
 チェックすると「NOCALL」という名前でつなぎます。お子さんなど、無線の免許がない人も聞けます。</p>
 <details>
@@ -121,7 +129,7 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
   const EDITION = "SIMPLE";
   const $ = (id) => document.getElementById(id);
   if (!("serial" in navigator)) { $("nosupport").hidden = false; $("send").disabled = true; $("status").disabled = true; }
-  $("showpass").addEventListener("change", (e) => { $("pass").type = e.target.checked ? "text" : "password"; });
+  $("showpass").addEventListener("change", (e) => { $("pass").type = $("pass2").type = e.target.checked ? "text" : "password"; });
 
   const msg = (t, cls) => { const m = $("msg"); m.textContent = t; m.className = "msg" + (cls ? " " + cls : ""); };
   const logEl = $("log");
@@ -203,6 +211,9 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
     const host = $("host").value.trim(), proto = $("proto").value;
     if (!ssid) { msg("Wi-Fi の名前を入れてください。", "bad"); return; }
     if (pass && pass.length < 8) { msg("Wi-Fi のパスワードは 8 文字以上です。", "bad"); return; }
+    const ssid2 = $("ssid2").value.trim(), pass2 = $("pass2").value;
+    if (pass2 && !ssid2) { msg("2 つ目の Wi-Fi の名前を入れてください。", "bad"); return; }
+    if (pass2 && pass2.length < 8) { msg("2 つ目の Wi-Fi のパスワードは 8 文字以上です。", "bad"); return; }
     if (call !== "NOCALL" && !/^(?=.*\d)[A-Z0-9]{3,8}$/.test(call)) { msg("コールサインを入れてください（例：JA1ABC）。持っていないときは「コールサインを持っていない」にチェックを入れます。", "bad"); return; }
     if (!/^[A-Z0-9]{3,8}$/.test(refl) || !/^[A-Z]$/.test(mod) || !/^[A-Za-z0-9.-]+$/.test(host)) {
       msg("接続先の入れ方が正しくありません。", "bad"); return;
@@ -213,6 +224,7 @@ pre{background:#0d1117;color:#d6deeb;border-radius:10px;padding:12px;max-height:
       if (!(await connect())) return;
       const steps = [
         ["Wi-Fi", "wifi " + q(ssid) + (pass ? " " + q(pass) : "")],
+        ...(ssid2 ? [["2 つ目の Wi-Fi", "wifi2 " + q(ssid2) + (pass2 ? " " + q(pass2) : "")]] : []),
         ["コールサイン", "call " + call],
         ["接続先", "refl " + refl + " " + mod + " " + host + " " + proto],
       ];

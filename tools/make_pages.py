@@ -37,8 +37,11 @@ for key, v in EDITIONS.items():
         "name": "XLX RADIO " + v["ED"],
         "version": VERSION,
         "new_install_prompt_erase": True,
+        # ESP Web Tools picks the build that matches the connected chip
         "builds": [{"chipFamily": "ESP32-S3",
-                    "parts": [{"path": "../firmware/xlx_radio_%s.bin" % key, "offset": 0}]}],
+                    "parts": [{"path": "../firmware/xlx_radio_%s.bin" % key, "offset": 0}]},
+                   {"chipFamily": "ESP32",
+                    "parts": [{"path": "../firmware/xlx_radio_%s_esp32.bin" % key, "offset": 0}]}],
     }
     open(os.path.join(d, "manifest.json"), "w", encoding="utf-8").write(json.dumps(manifest, indent=2) + "\n")
 print("pages written for", ", ".join(EDITIONS), "version", VERSION)

@@ -213,6 +213,38 @@ bool scan_cfg_save(const scan_cfg_t *s)
     return e == ESP_OK;
 }
 
+bool wifi2_load(wifi2_cfg_t *w)
+{
+    memset(w, 0, sizeof(*w));
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    wifi2_cfg_t t;
+    size_t len = sizeof(t);
+    esp_err_t e = nvs_get_blob(h, "wifi2", &t, &len);
+    nvs_close(h);
+    if (e != ESP_OK || len != sizeof(t) || !memchr(t.ssid, 0, sizeof(t.ssid)) || !memchr(t.pass, 0, sizeof(t.pass))) {
+        return false;
+    }
+    *w = t;
+    return true;
+}
+
+bool wifi2_save(const wifi2_cfg_t *w)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "wifi2", w, sizeof(*w));
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return e == ESP_OK;
+}
+
 bool radio_cfg_erase(void)
 {
     nvs_handle_t h;

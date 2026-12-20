@@ -123,6 +123,38 @@ void status_rx_end(void)
     UNLOCK();
 }
 
+void status_tx_start(void)
+{
+    LOCK();
+    s_st.tx_active = true;
+    s_st.tx_start_us = esp_timer_get_time();
+    s_st.tx_note[0] = '\0';
+    s_st.tx_count++;
+    UNLOCK();
+}
+
+void status_tx_end(void)
+{
+    LOCK();
+    s_st.tx_active = false;
+    UNLOCK();
+}
+
+void status_mic_level(float dbfs)
+{
+    LOCK();
+    s_st.mic_dbfs = dbfs;
+    UNLOCK();
+}
+
+void status_tx_note(const char *note)
+{
+    LOCK();
+    snprintf(s_st.tx_note, sizeof(s_st.tx_note), "%s", note);
+    s_st.tx_note_us = esp_timer_get_time();
+    UNLOCK();
+}
+
 void status_add_lost(uint32_t n)
 {
     LOCK();

@@ -128,7 +128,17 @@ static void draw_main(void)
     }
     oled_text(0, 2, b);
 
-    if (st.rx_active) {
+    if (st.tx_active) {
+        oled_text2x(0, 3, "** TX **");
+        int secs = (int)((esp_timer_get_time() - st.tx_start_us) / 1000000);
+        snprintf(b, sizeof(b), "%-8s %3ds", cfg.callsign, secs);
+        oled_text(0, 5, b);
+        float db = st.mic_dbfs < -60.0f ? -60.0f : st.mic_dbfs;
+        oled_bar(6, (int)((db + 60.0f) * 128.0f / 60.0f));
+    } else if (st.tx_note[0] && esp_timer_get_time() - st.tx_note_us < 3000000) {
+        oled_text(0, 4, "PTT: NO TX");
+        oled_text(0, 5, st.tx_note);
+    } else if (st.rx_active) {
         oled_text2x(0, 3, st.rx_my);
         int secs = (int)((esp_timer_get_time() - st.rx_start_us) / 1000000);
         snprintf(b, sizeof(b), "%-4s %3ds", st.rx_suffix, secs);

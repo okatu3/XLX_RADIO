@@ -1,0 +1,3 @@
+# ES8388 overlay (M5Stack Module Audio: microphone + headphones), add after the edition:
+#   "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.simple;sdkconfig.es8388"
+CONFIG_XR_ES8388=y
