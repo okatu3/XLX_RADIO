@@ -14,6 +14,7 @@
  * @brief AMBE 3600x2450 parameter decode, ECC, and synthesis hooks.
  */
 
+#include <stdlib.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -98,7 +99,8 @@ struct ambe2450_dct_cache {
     float idct_cos[18][18][18]; /* [ji][j][k] for ji=1..17, j=1..ji, k=1..ji */
 };
 
-static MBE_THREAD_LOCAL struct ambe2450_dct_cache ambe2450_cache = {0};
+/* XLX radio: allocated on first use (24 KB), so a D-STAR-only build does not keep it in RAM */
+static struct ambe2450_dct_cache* ambe2450_cachep;
 
 /**
  * @brief Initialize or return the thread-local AMBE 2450 DCT cache.
@@ -110,14 +112,20 @@ static MBE_THREAD_LOCAL struct ambe2450_dct_cache ambe2450_cache = {0};
  */
 static struct ambe2450_dct_cache*
 ambe2450_get_dct_cache(void) {
-    if (ambe2450_cache.inited) {
-        return &ambe2450_cache;
+    if (ambe2450_cachep != NULL && ambe2450_cachep->inited) {
+        return ambe2450_cachep;
+    }
+    if (ambe2450_cachep == NULL) {
+        ambe2450_cachep = (struct ambe2450_dct_cache*)calloc(1, sizeof(*ambe2450_cachep));
+        if (ambe2450_cachep == NULL) {
+            abort();
+        }
     }
 
     /* Fill Ri DCT cosine table: cosf(M_PI * (m-1) * (i-0.5) / 8) */
     for (int m = 1; m <= 8; m++) {
         for (int i = 1; i <= 8; i++) {
-            ambe2450_cache.ri_cos[m][i] = cosf((M_PI * (float)(m - 1) * ((float)i - 0.5f)) / 8.0f);
+            ambe2450_cachep->ri_cos[m][i] = cosf((M_PI * (float)(m - 1) * ((float)i - 0.5f)) / 8.0f);
         }
     }
 
@@ -125,13 +133,13 @@ ambe2450_get_dct_cache(void) {
     for (int ji = 1; ji <= 17; ji++) {
         for (int j = 1; j <= ji; j++) {
             for (int k = 1; k <= ji; k++) {
-                ambe2450_cache.idct_cos[ji][j][k] = cosf((M_PI * (float)(k - 1) * ((float)j - 0.5f)) / (float)ji);
+                ambe2450_cachep->idct_cos[ji][j][k] = cosf((M_PI * (float)(k - 1) * ((float)j - 0.5f)) / (float)ji);
             }
         }
     }
 
-    ambe2450_cache.inited = 1;
-    return &ambe2450_cache;
+    ambe2450_cachep->inited = 1;
+    return ambe2450_cachep;
 }
 
 static int

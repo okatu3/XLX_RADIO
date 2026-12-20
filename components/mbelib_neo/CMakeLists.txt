@@ -1,7 +1,8 @@
 # ESP-IDF component around mbelib-neo (GPL-2.0-or-later): vendor/mbelib-neo is the unmodified release source
 # archive (mbelib-neo-2.6.8-source.tar.gz, SHA-256 08a86407c641122b50bbdf0d240e25238acd2bbd20dd37a8b9a69f34477d73f5),
-# the version jcmerg/tcd-mbelib-neo-plugin 1.2.1 builds with. Nothing in it is changed; what the ESP32 needs
-# differently is set here with compiler options. A newer release: unpack it over vendor/mbelib-neo.
+# the version jcmerg/tcd-mbelib-neo-plugin 1.2.1 builds with. Changed for XLX radio (marked "XLX radio"):
+# src/core/mbe_speech_analysis.c + src/internal/mbe_speech_analysis.h (encoder voicing bias, tx.c "micvoice") and
+# src/ambe/ambe3600x2450.c (its 24 KB DCT cache allocated on first use). Other ESP32 needs are compiler options. A newer release: unpack it over vendor/mbelib-neo.
 set(MBELIB_ROOT "${CMAKE_CURRENT_LIST_DIR}/vendor/mbelib-neo")
 set(MBELIB_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(PFFFT_DIR "${CMAKE_CURRENT_BINARY_DIR}/pffft")
