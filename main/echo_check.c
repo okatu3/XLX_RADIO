@@ -18,6 +18,7 @@ static uint8_t *s_rx_lost;                    /* 1 = this slot was missing in th
 static unsigned s_txn, s_rxn, s_lost;
 static bool s_tx_on, s_rx_on;
 static int64_t s_tx_end_us;
+static volatile bool s_enabled;              /* "echodump on": 5.7 KB of RAM only while wanted */
 
 static bool alloc(void)
 {
@@ -37,8 +38,35 @@ static bool alloc(void)
     return true;
 }
 
+static void release(void)
+{
+    free(s_tx);
+    free(s_rx);
+    free(s_rx_lost);
+    s_tx = s_rx = NULL;
+    s_rx_lost = NULL;
+    s_txn = s_rxn = 0;
+}
+
+void echo_enable(bool on)
+{
+    s_enabled = on;
+}
+
+bool echo_enabled(void)
+{
+    return s_enabled;
+}
+
 void echo_tx_start(void)
 {
+    if (!s_enabled) {
+        if (s_tx && !s_tx_on && !s_rx_on) {
+            release();
+        }
+        s_tx_on = false;
+        return;
+    }
     s_tx_on = alloc();
     s_txn = 0;
     s_tx_end_us = 0;
@@ -134,7 +162,8 @@ void echo_dump(void (*out)(const char *line))
 {
     char line[16 + 10 * 19];
     if (!s_tx || !s_txn) {
-        out("no echo recorded yet: transmit, then let the echo play back\n");
+        out(s_enabled ? "no echo recorded yet: transmit, then let the echo play back\n"
+                      : "echo recording is off: 'echodump on', transmit, let the echo play back, then 'echodump'\n");
         return;
     }
     for (int pass = 0; pass < 2; ++pass) {

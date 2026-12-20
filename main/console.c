@@ -300,7 +300,7 @@ static void help(void)
         "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
         "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
         "  micrec | micdump              record 1.2 s of the microphone at the next PTT / print it (base64)\n"
-        "  echodump                      AMBE frames of the last transmission and its echo, in hex\n"
+        "  echodump [on|off]             record our transmission and its echo (off by default) / print them in hex\n"
         "  txmsg <text> | txmsg -        20-character message sent with our voice / none\n"
         "  i2cscan                       list the I2C devices that answer (OLED, ES8388, ...)\n"
 #if CONFIG_XR_ES8388
@@ -693,6 +693,9 @@ static void execute(char *line)
         }
     } else if (!strcmp(cmd, "micdump")) {
         tx_rec_dump(out);
+    } else if (!strcmp(cmd, "echodump") && argc == 2 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "off"))) {
+        echo_enable(!strcmp(argv[1], "on"));
+        outf("echo recording %s\n", echo_enabled() ? "on (the next transmission and its echo)" : "off");
     } else if (!strcmp(cmd, "echodump")) {
         echo_dump(out);
     } else if (!strcmp(cmd, "micproc") && argc <= 2) {
