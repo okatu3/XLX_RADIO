@@ -23,6 +23,9 @@ bool tx_set_mic_os(int n);
 /* AMBE encoder voicing bias 0..3 (0 = as mbelib-neo, default 2; saved, works at once) */
 int tx_mic_voice(void);
 bool tx_set_mic_voice(int n);
+/* microphone processing: 1 = dstar_pc chain (noise reduction, EQ, AGC; default), 0 = plain high-pass + micgate */
+int tx_mic_proc(void);
+bool tx_set_mic_proc(int n);
 void tx_get_message(char out[21]);   /* slow data message sent with our voice ("" = none) */
 bool tx_set_message(const char *msg);
 

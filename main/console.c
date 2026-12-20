@@ -293,6 +293,7 @@ static void help(void)
 #endif
         "  mic                           microphone gain and a 10 s level meter\n"
         "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  micproc 1 | 0                 1 = dstar_pc processing (noise reduction, EQ, AGC; default), 0 = plain gate\n"
         "  micvoice <0..3>               encoder voicing: higher = smoother vowels, less rasp (0 = original, default 2)\n"
         "  micos 1 | 2 | 4               ADC oversampling (default 4: less ADC noise; takes effect after reboot)\n"
         "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
@@ -694,6 +695,12 @@ static void execute(char *line)
         tx_rec_dump(out);
     } else if (!strcmp(cmd, "echodump")) {
         echo_dump(out);
+    } else if (!strcmp(cmd, "micproc") && argc <= 2) {
+        if (argc == 2 && (!isdigit((unsigned char)argv[1][0]) || !tx_set_mic_proc(atoi(argv[1])))) {
+            out("ERR: micproc 1 or 0\n");
+        } else {
+            outf("microphone processing %s\n", tx_mic_proc() ? "1 (noise reduction, EQ, AGC)" : "0 (high-pass + micgate)");
+        }
     } else if (!strcmp(cmd, "micvoice") && argc <= 2) {
         if (argc == 2 && (!isdigit((unsigned char)argv[1][0]) || !tx_set_mic_voice(atoi(argv[1])))) {
             out("ERR: micvoice 0..3\n");

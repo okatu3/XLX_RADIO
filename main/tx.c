@@ -12,6 +12,7 @@
 #include "esp_adc/adc_continuous.h"
 #include "driver/i2s_std.h"
 #include "player.h"
+#include "audio_pre.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -171,6 +172,45 @@ bool tx_set_mic_voice(int n)
     esp_err_t e = nvs_open("xlxradio", NVS_READWRITE, &h);
     if (e == ESP_OK) {
         e = nvs_set_u8(h, "micvoice", (uint8_t)n);
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return e == ESP_OK;
+}
+
+/* Microphone processing ("micproc", NVS key micproc): 1 = dstar_pc's audio_pre chain (default), 0 = the plain
+ * 250 Hz high-pass and the micgate noise gate. */
+static volatile uint8_t s_proc = 1;
+
+static void proc_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v;
+    if (nvs_open("xlxradio", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "micproc", &v) == ESP_OK && v <= 1) {
+            s_proc = v;
+        }
+        nvs_close(h);
+    }
+}
+
+int tx_mic_proc(void)
+{
+    return s_proc;
+}
+
+bool tx_set_mic_proc(int n)
+{
+    if (n < 0 || n > 1) {
+        return false;
+    }
+    s_proc = (uint8_t)n;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("xlxradio", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "micproc", (uint8_t)n);
         if (e == ESP_OK) {
             e = nvs_commit(h);
         }
@@ -501,14 +541,23 @@ static void on_frame(void)
             gate_hang--;
         }
         g_to = gate_hang > 0 ? 1.0f : 0.0f;
-        if (g_to == 0.0f && gate_g == 0.0f) {
+        if (!s_proc && g_to == 0.0f && gate_g == 0.0f) {
             gated++;
         }
     }
-    for (int k = 0; k < 160; ++k) {
-        float g = gate_g + (g_to - gate_g) * (float)(k + 1) / 160.0f;
-        float v2 = hfr[k] * g;
-        frame[k] = (int16_t)(v2 > 32767.0f ? 32767 : v2 < -32768.0f ? -32768 : lrintf(v2));
+    if (s_proc) {
+        /* dstar_pc's chain (audio_pre.c): 150 Hz high-pass, adaptive noise gate, spectral noise reduction with
+         * automatic equaliser, tone, AGC to -16 dBFS with limiter. It runs on every frame, PTT or not, so its
+         * noise estimate is ready when PTT is pressed. Replaces the 250 Hz high-pass and the fixed gate. */
+        if (!audio_pre_process(frame) && active) {
+            gated++;
+        }
+    } else {
+        for (int k = 0; k < 160; ++k) {
+            float g = gate_g + (g_to - gate_g) * (float)(k + 1) / 160.0f;
+            float v2 = hfr[k] * g;
+            frame[k] = (int16_t)(v2 > 32767.0f ? 32767 : v2 < -32768.0f ? -32768 : lrintf(v2));
+        }
     }
     gate_g = g_to;
     frames++;
@@ -772,6 +821,8 @@ bool tx_start(void)
     cfg_load();
     os_load();
     voice_load();
+    proc_load();
+    audio_pre_init();
 #if HAVE_TX
     s_q = xQueueCreate(32, sizeof(tx_item_t));
     s_pcmq = xQueueCreate(8, sizeof(pcm_item_t));   /* 160 ms: an encode can take 50 ms when the flash cache misses */
