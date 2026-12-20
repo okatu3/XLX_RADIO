@@ -293,6 +293,7 @@ static void help(void)
 #endif
         "  mic                           microphone gain and a 10 s level meter\n"
         "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  micvoice <0..3>               encoder voicing: higher = smoother vowels, less rasp (0 = original, default 2)\n"
         "  micos 1 | 2 | 4               ADC oversampling (default 4: less ADC noise; takes effect after reboot)\n"
         "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
         "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
@@ -693,6 +694,12 @@ static void execute(char *line)
         tx_rec_dump(out);
     } else if (!strcmp(cmd, "echodump")) {
         echo_dump(out);
+    } else if (!strcmp(cmd, "micvoice") && argc <= 2) {
+        if (argc == 2 && (!isdigit((unsigned char)argv[1][0]) || !tx_set_mic_voice(atoi(argv[1])))) {
+            out("ERR: micvoice 0..3\n");
+        } else {
+            outf("encoder voicing level %d\n", tx_mic_voice());
+        }
     } else if (!strcmp(cmd, "micos") && argc <= 2) {
         if (argc == 2 && !tx_set_mic_os(atoi(argv[1]))) {
             out("ERR: micos 1, 2 or 4\n");

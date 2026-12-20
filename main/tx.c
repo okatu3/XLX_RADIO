@@ -127,6 +127,58 @@ bool tx_set_mic_os(int n)
     return e == ESP_OK;                       /* s_os itself changes at the next start */
 }
 
+/* Encoder voicing bias ("micvoice" 0..3, NVS key micvoice). With a noisy microphone the encoder sends the upper bands
+ * as unvoiced (noise), which sounds rough; a higher level keeps more of each vowel voiced. 0 = mbelib-neo as is. */
+extern float mbe_xr_vbias, mbe_xr_verr;
+extern int mbe_xr_nonoise;
+#define VOICE_DEFAULT 2
+static uint8_t s_voice = VOICE_DEFAULT;
+
+static void voice_apply(void)
+{
+    static const float bias[4] = { 1.0f, 1.5f, 2.0f, 2.0f }, err[4] = { 0.4f, 0.6f, 0.6f, 0.8f };
+    mbe_xr_vbias = bias[s_voice];
+    mbe_xr_verr = err[s_voice];
+    mbe_xr_nonoise = s_voice == 3;
+}
+
+static void voice_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v;
+    if (nvs_open("xlxradio", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "micvoice", &v) == ESP_OK && v <= 3) {
+            s_voice = v;
+        }
+        nvs_close(h);
+    }
+    voice_apply();
+}
+
+int tx_mic_voice(void)
+{
+    return s_voice;
+}
+
+bool tx_set_mic_voice(int n)
+{
+    if (n < 0 || n > 3) {
+        return false;
+    }
+    s_voice = (uint8_t)n;
+    voice_apply();
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("xlxradio", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "micvoice", (uint8_t)n);
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return e == ESP_OK;
+}
+
 static bool cfg_save(void)
 {
     nvs_handle_t h;
@@ -719,6 +771,7 @@ bool tx_start(void)
 {
     cfg_load();
     os_load();
+    voice_load();
 #if HAVE_TX
     s_q = xQueueCreate(32, sizeof(tx_item_t));
     s_pcmq = xQueueCreate(8, sizeof(pcm_item_t));   /* 160 ms: an encode can take 50 ms when the flash cache misses */

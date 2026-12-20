@@ -63,7 +63,11 @@
 #define REFINE_CANDIDATES  10
 #define XI_MAX_FLOOR       20000.0f
 #define PERIODIC_ERROR_MAX 0.5f /* periodic enough to trust the pitch track */
-#define VOICING_ERROR_MAX  0.4f /* see mbe_analysis_column_threshold() */
+/* XLX radio: voicing bias for noisy microphones (set from tx.c, "micvoice"); 1 / 0.4 / 0 = upstream behaviour */
+float mbe_xr_vbias = 1.0f;
+float mbe_xr_verr = 0.4f;
+int mbe_xr_nonoise = 0;
+#define VOICING_ERROR_MAX  mbe_xr_verr /* see mbe_analysis_column_threshold() */
 #define SAMPLE_CENTRE      (MBE_ANALYSIS_HISTORY - 1)
 
 /* Modified Bessel function of the first kind, order 0 (power series). */
@@ -975,7 +979,7 @@ mbe_analysis_column_threshold(const struct mbe_analysis_state* state, const stru
     if (result->pitch_error > VOICING_ERROR_MAX) {
         return 0.0f;
     }
-    return voicing_threshold(state->columns_prev[column - 1], column, 0.1309f, result->energy_factor);
+    return mbe_xr_vbias * voicing_threshold(state->columns_prev[column - 1], column, 0.1309f, result->energy_factor);
 }
 
 /* 500 Hz column of harmonic l at the analysed fundamental. */

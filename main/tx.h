@@ -20,6 +20,9 @@ bool tx_set_gate_db(int db);
 /* ADC oversampling 1, 2 or 4 (saved; used from the next start) */
 int tx_mic_os(void);
 bool tx_set_mic_os(int n);
+/* AMBE encoder voicing bias 0..3 (0 = as mbelib-neo, default 2; saved, works at once) */
+int tx_mic_voice(void);
+bool tx_set_mic_voice(int n);
 void tx_get_message(char out[21]);   /* slow data message sent with our voice ("" = none) */
 bool tx_set_message(const char *msg);
 
