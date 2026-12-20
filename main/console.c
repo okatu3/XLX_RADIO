@@ -293,6 +293,7 @@ static void help(void)
 #endif
         "  mic                           microphone gain and a 10 s level meter\n"
         "  mic <-12..30>                 microphone gain in dB (0 = as the ADC reads it)\n"
+        "  micos 1 | 2 | 4               ADC oversampling (default 4: less ADC noise; takes effect after reboot)\n"
         "  micgate <-70..-20> | off      noise gate: quieter than this (dBFS) is sent as silence (default -45)\n"
         "  mictest raw | codec | off     hold PTT to hear the microphone in the speaker (nothing is sent):\n"
         "                                raw = as the ADC reads it, codec = through the AMBE codec\n"
@@ -692,6 +693,12 @@ static void execute(char *line)
         tx_rec_dump(out);
     } else if (!strcmp(cmd, "echodump")) {
         echo_dump(out);
+    } else if (!strcmp(cmd, "micos") && argc <= 2) {
+        if (argc == 2 && !tx_set_mic_os(atoi(argv[1]))) {
+            out("ERR: micos 1, 2 or 4\n");
+        } else {
+            outf("ADC oversampling x%d now%s\n", tx_mic_os(), argc == 2 ? "; the new value works after 'reboot'" : "");
+        }
     } else if (!strcmp(cmd, "micgate") && argc <= 2) {
         if (!tx_available()) {
             out("this build has no microphone input\n");

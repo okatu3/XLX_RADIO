@@ -40,7 +40,10 @@ static const char *TAG = "tx";
 #define ADC_RATE    24000                     /* asked for; the plain ESP32 cannot sample slower than 20 kHz */
 #define FIR_TAPS    72                        /* anti-alias low-pass before going down to 8 kHz */
 #define RATE_WIN_US 2000000                   /* the real ADC rate is measured over this, continuously */
-#define CHUNK       480                       /* ADC results per read (20 ms) */
+#define CHUNK       480                       /* ADC results per read (20 ms) at oversampling 1 */
+#define OS_MAX      4                         /* oversampling: the ADC runs this many times faster and groups of
+                                               * results are averaged (each doubling lowers the ADC's own noise) */
+#define SUB         4                         /* averaged results are kept in 1/4 LSB units */
 #define TOT_MS      (CONFIG_XR_TX_TIMEOUT_S * 1000)
 
 #if CONFIG_IDF_TARGET_ESP32
@@ -86,6 +89,42 @@ static void cfg_load(void)
         s_cfg = t;
     }
     nvs_close(h);
+}
+
+static uint8_t s_os = OS_MAX;             /* ADC oversampling (NVS key "micos"), applied at start-up */
+
+static void os_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v;
+    if (nvs_open("xlxradio", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "micos", &v) == ESP_OK && (v == 1 || v == 2 || v == 4)) {
+            s_os = v;
+        }
+        nvs_close(h);
+    }
+}
+
+int tx_mic_os(void)
+{
+    return s_os;
+}
+
+bool tx_set_mic_os(int n)
+{
+    if (n != 1 && n != 2 && n != 4) {
+        return false;
+    }
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("xlxradio", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "micos", (uint8_t)n);
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return e == ESP_OK;                       /* s_os itself changes at the next start */
 }
 
 static bool cfg_save(void)
@@ -547,7 +586,9 @@ static void tx_task_es(void *arg)
 static void tx_task(void *arg)
 {
     adc_continuous_handle_t adc = (adc_continuous_handle_t)arg;
-    static uint8_t buf[CHUNK * SOC_ADC_DIGI_RESULT_BYTES];
+    static uint8_t buf[CHUNK * OS_MAX * SOC_ADC_DIGI_RESULT_BYTES];
+    const int os = s_os;
+    int gsum = 0, gn = 0;                     /* oversampling group being summed */
     /* The ADC does not run at exactly the rate asked for (a plain ESP32 gave 19.7 kHz for 24 kHz), so its real
      * rate is measured against esp_timer and the filtered signal is resampled to exactly 8000 samples/s by
      * linear interpolation; otherwise the voice would sound high and fast and the frames would come too slowly. */
@@ -558,12 +599,15 @@ static void tx_task(void *arg)
     uint32_t nin = 0;
     int64_t t_win = 0;
     bool measured = false;
-    float hp_x = 2048.0f, hp_y = 0.0f;        /* DC blocker state */
-    int w7[7] = { 2048, 2048, 2048, 2048, 2048, 2048, 2048 };
+    float hp_x = 2048.0f * SUB, hp_y = 0.0f;  /* DC blocker state */
+    int w7[7];
+    for (int a = 0; a < 7; ++a) {
+        w7[a] = 2048 * SUB;
+    }
 
     for (;;) {
         uint32_t got = 0;
-        esp_err_t e = adc_continuous_read(adc, buf, sizeof(buf), &got, 200);
+        esp_err_t e = adc_continuous_read(adc, buf, CHUNK * os * SOC_ADC_DIGI_RESULT_BYTES, &got, 200);
         if (e != ESP_OK) {
             if (e != ESP_ERR_TIMEOUT) {
                 ESP_LOGW(TAG, "ADC read: %s", esp_err_to_name(e));
@@ -576,13 +620,13 @@ static void tx_task(void *arg)
         } else {
             nin += got / SOC_ADC_DIGI_RESULT_BYTES;
             if (now_us - t_win >= RATE_WIN_US) {
-                float m = (float)((double)nin * 1e6 / (double)(now_us - t_win));
+                float m = (float)((double)nin * 1e6 / (double)(now_us - t_win)) / (float)os;   /* averaged results/s */
                 if (!measured) {
                     measured = true;
                     fin = m;
                     dsp_lowpass(s_fir, FIR_TAPS, 3500.0f / fin, 1.0f);
-                    ESP_LOGI(TAG, "microphone ADC runs at %.0f Hz (asked %d): resampled to 8000 Hz; overflows %u",
-                             (double)fin, ADC_RATE, (unsigned)s_ovf);
+                    ESP_LOGI(TAG, "microphone ADC runs at %.0f Hz x %d (asked %d): resampled to 8000 Hz; overflows %u",
+                             (double)fin, os, ADC_RATE * os, (unsigned)s_ovf);
                 } else if (m > fin * 0.8f && m < fin * 1.25f) {
                     fin += (m - fin) * 0.1f;  /* follow slow drift, ignore a stall */
                 }
@@ -591,7 +635,7 @@ static void tx_task(void *arg)
                 t_win = now_us;
             }
         }
-        float gain = 16.0f * powf(10.0f, (float)s_cfg.mic_db / 20.0f);   /* 12-bit ADC -> 16-bit, then gain */
+        float gain = (16.0f / SUB) * powf(10.0f, (float)s_cfg.mic_db / 20.0f);   /* 12-bit ADC -> 16-bit, then gain */
         for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
             const adc_digi_output_data_t *p = (const adc_digi_output_data_t *)&buf[i];
             if (ADC_CHAN(p) != s_chan) {
@@ -601,6 +645,13 @@ static void tx_task(void *arg)
             int rv = ADC_DATA(p);
             raw_min = rv < raw_min ? rv : raw_min;
             raw_max = rv > raw_max ? rv : raw_max;
+            gsum += rv;
+            if (++gn < os) {
+                continue;
+            }
+            rv = gsum * SUB / os;
+            gsum = 0;
+            gn = 0;
             /* Clicks: a burst of 1..3 wild ADC results (supply or Wi-Fi interference) is replaced by the median of
              * the 7 results around it. A result is wild when it is further from that median than 300 and than
              * 5 times the median distance of the 7 from it, so loud speech (wide but smooth) passes untouched.
@@ -630,7 +681,7 @@ static void tx_task(void *arg)
                 }
                 dev[b + 1] = v;
             }
-            int lim = 5 * dev[3] > 300 ? 5 * dev[3] : 300;
+            int lim = 5 * dev[3] > 300 * SUB ? 5 * dev[3] : 300 * SUB;
             int mid = w7[3];
             if (mid - med > lim || med - mid > lim) {
                 mid = med;
@@ -667,6 +718,7 @@ static void tx_task(void *arg)
 bool tx_start(void)
 {
     cfg_load();
+    os_load();
 #if HAVE_TX
     s_q = xQueueCreate(32, sizeof(tx_item_t));
     s_pcmq = xQueueCreate(8, sizeof(pcm_item_t));   /* 160 ms: an encode can take 50 ms when the flash cache misses */
@@ -696,10 +748,13 @@ bool tx_start(void)
         return false;
     }
     s_chan = (unsigned)chan;
+    while (ADC_RATE * s_os > SOC_ADC_SAMPLE_FREQ_THRES_HIGH) {
+        s_os /= 2;                            /* ESP32-S3: at most 83 kHz */
+    }
     adc_continuous_handle_t adc = NULL;
     adc_continuous_handle_cfg_t hc = {
-        .max_store_buf_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES * 4,   /* about 100 ms: room while a frame is encoded */
-        .conv_frame_size = CHUNK * SOC_ADC_DIGI_RESULT_BYTES,
+        .max_store_buf_size = CHUNK * s_os * SOC_ADC_DIGI_RESULT_BYTES * (s_os > 1 ? 3 : 4),   /* 60..80 ms */
+        .conv_frame_size = CHUNK * s_os * SOC_ADC_DIGI_RESULT_BYTES,
     };
     if (adc_continuous_new_handle(&hc, &adc) != ESP_OK) {
         return false;
@@ -713,7 +768,7 @@ bool tx_start(void)
     adc_continuous_config_t cc = {
         .pattern_num = 1,
         .adc_pattern = &pat,
-        .sample_freq_hz = ADC_RATE,
+        .sample_freq_hz = ADC_RATE * s_os,
         .conv_mode = ADC_CONV_SINGLE_UNIT_1,
         .format = ADC_FORMAT,
     };
@@ -724,8 +779,8 @@ bool tx_start(void)
         return false;
     }
     dsp_lowpass(s_fir, FIR_TAPS, 3500.0f / (float)ADC_RATE, 1.0f);
-    ESP_LOGI(TAG, "microphone on GPIO %d (ADC1 channel %d), PTT on GPIO %d (to GND = transmit)", CONFIG_XR_MIC_ADC,
-             (int)chan, CONFIG_XR_PTT);
+    ESP_LOGI(TAG, "microphone on GPIO %d (ADC1 channel %d, oversampling x%d), PTT on GPIO %d (to GND = transmit)",
+             CONFIG_XR_MIC_ADC, (int)chan, s_os, CONFIG_XR_PTT);
     /* the AMBE encoder needs a large stack; below the player so the speaker is never starved */
     return xTaskCreatePinnedToCore(tx_task, "tx", 6144, adc, 9, NULL, 1) == pdPASS;
 #endif
